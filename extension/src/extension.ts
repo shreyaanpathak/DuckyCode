@@ -85,7 +85,20 @@ function setUi(state: UiState) {
 
 function snapshot(document: vscode.TextDocument) {
     const key = document.uri.toString();
-    if (!snapshots.has(key)) { snapshots.set(key, document.getText()); }
+    if (!snapshots.has(key)) { snapshots.set(key, document.getText()); saveBaseline(); }
+}
+
+// The originals are kept in the workspace's storage, so Undo still goes back to the code from before DuckyCode's
+// first change after VS Code is reloaded (or the extension updated) in between.
+let workspaceState: vscode.Memento | undefined;
+function saveBaseline() {
+    void workspaceState?.update('duckyCode.snapshots', Object.fromEntries(snapshots));
+    void workspaceState?.update('duckyCode.created', [...created]);
+}
+function loadBaseline() {
+    const snaps = workspaceState?.get<Record<string, string>>('duckyCode.snapshots', {}) ?? {};
+    for (const [k, v] of Object.entries(snaps)) { snapshots.set(k, v); }
+    for (const c of workspaceState?.get<string[]>('duckyCode.created', []) ?? []) { created.add(c); }
 }
 
 /** An in-progress replace: the cursor glides over unchanged old lines and retypes from the first change. */
@@ -111,6 +124,8 @@ const removing = vscode.window.createTextEditorDecorationType({
 
 export function activate(ctx: vscode.ExtensionContext) {
     memento = ctx.globalState;
+    workspaceState = ctx.workspaceState;
+    loadBaseline();
     manualMode = ctx.globalState.get<boolean>('duckyCode.manual', false);
     log = vscode.window.createOutputChannel('DuckyCode');
     status = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Left, 100);
@@ -461,18 +476,23 @@ function changedLines(before: string, after: string): number[] {
 }
 
 /** Every file DuckyCode changed since its snapshot: [document, changed line numbers]. */
-function changedFiles(): Array<[vscode.TextDocument, number[]]> {
+/** Every file DuckyCode changed since its original, open or not (closed ones are opened, not shown). */
+async function changedFiles(): Promise<Array<[vscode.TextDocument, number[]]>> {
     const out: Array<[vscode.TextDocument, number[]]> = [];
-    for (const d of vscode.workspace.textDocuments) {
-        const original = snapshots.get(d.uri.toString());
-        if (original !== undefined && original !== d.getText()) { out.push([d, changedLines(original, d.getText())]); }
+    for (const [key, original] of snapshots) {
+        let d = vscode.workspace.textDocuments.find(t => t.uri.toString() === key);
+        if (!d) {
+            try { d = await vscode.workspace.openTextDocument(vscode.Uri.parse(key)); } catch { continue; }   // gone
+        }
+        const now = d.getText().replace(/\r\n/g, '\n');
+        if (original.replace(/\r\n/g, '\n') !== now) { out.push([d, changedLines(original.replace(/\r\n/g, '\n'), now)]); }
     }
     return out;
 }
 
 /** After a run: mark what changed in every file DuckyCode touched, and offer Keep / Undo. */
-function updatePending() {
-    const changed = changedFiles();
+async function updatePending() {
+    const changed = await changedFiles();
     for (const e of vscode.window.visibleTextEditors) {
         const hit = changed.find(([d]) => d === e.document);
         e.setDecorations(pendingAdded, hit ? hit[1].map(l => new vscode.Range(l, 0, l, 0)) : []);
@@ -483,18 +503,20 @@ function updatePending() {
 }
 
 /** Keep: the current code becomes the new baseline (every file). */
-function acceptEdits() {
-    for (const [d] of changedFiles()) { snapshots.set(d.uri.toString(), d.getText()); }
+async function acceptEdits() {
+    for (const [d] of await changedFiles()) { snapshots.set(d.uri.toString(), d.getText()); }
     created.clear();
-    updatePending();
+    saveBaseline();
+    await updatePending();
     caption('changes kept', 'status');
 }
 
 /** Undo: put the file back the way it was before DuckyCode's changes, and pre-bake the demo again. */
 async function undoEdits(quiet = false) {
     if (!quiet) { await stopAll(); }
-    const changed = changedFiles();
+    const changed = await changedFiles();
     if (!changed.length && !created.size) { return; }
+    const wasCreated = new Set(created);
     const we = new vscode.WorkspaceEdit();
     for (const [d] of changed) {
         if (created.has(d.uri.toString())) { continue; }
@@ -506,10 +528,16 @@ async function undoEdits(quiet = false) {
     }
     created.clear();
     await vscode.workspace.applyEdit(we);   // not generating any more, so this is not taken as an interjection
+    // Save the restored files, so the originals are also what is on disk (and what a reload shows).
+    for (const [d] of changed) {
+        if (wasCreated.has(d.uri.toString())) { continue; }   // deleted: saving would bring it back
+        if (!d.isClosed && d.isDirty) { try { await d.save(); } catch { /* read-only: leave it unsaved */ } }
+    }
+    saveBaseline();
     rep = undefined;
     returnTo = undefined;
     clearDecorations();
-    updatePending();
+    await updatePending();
     lastPrimed = '';
     schedulePrime(0);
     setUi('idle');
@@ -543,6 +571,7 @@ async function openFile(p: string) {
         await vscode.workspace.applyEdit(we);
         created.add(uri.toString());
         snapshots.set(uri.toString(), '');
+        saveBaseline();
     } else if (!exists) {
         log.appendLine(`open: ${p} does not exist`);
         return;
