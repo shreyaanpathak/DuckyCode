@@ -1214,7 +1214,9 @@ function onMessage(line: string) {
         case 'status':
             // Backend not ready yet (queued for a node, loading the model, warming up) or just became ready.
             lastStatus = msg.text;
-            postPanel({ type: 'progress', value: msg.state === 'ready' ? null : (msg.progress ?? null) });
+            // Reading the code (prefill) is quick and jumps from 0 to 100%: show it as a spinning ring. Only slow,
+            // steady waits (reading and loading the model's weights) get the filling progress ring.
+            postPanel({ type: 'progress', value: msg.state === 'ready' || msg.state === 'prefilling' ? null : (msg.progress ?? null) });
             // Anything but ready (queued, loading, warming up, preparing): the mic ring spins.
             postPanel({ type: 'busy', on: msg.state !== 'ready' && msg.state !== 'nojob' });
             if (msg.state === 'ready') {
