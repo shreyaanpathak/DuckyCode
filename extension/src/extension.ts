@@ -187,10 +187,11 @@ function cfg() {
 
 function fileContext(document: vscode.TextDocument, cursorLine: number): { text: string; start: number } {
     const max = cfg().get<number>('contextLines', 300);
-    if (document.lineCount <= max) { return { text: document.getText(), start: 0 }; }
+    // Always \n line breaks, so the prompt (and its cached prefix) is the same before and after useLf().
+    if (document.lineCount <= max) { return { text: document.getText().replace(/\r\n/g, '\n'), start: 0 }; }
     const start = Math.max(0, Math.floor((cursorLine - max / 2) / WINDOW_STEP) * WINDOW_STEP);
     const end = Math.min(document.lineCount, start + max);
-    return { text: document.getText(new vscode.Range(start, 0, end, 0)), start };
+    return { text: document.getText(new vscode.Range(start, 0, end, 0)).replace(/\r\n/g, '\n'), start };
 }
 
 // The rest of the repository goes to the model too (small repos only), so it can open, show and change other
@@ -220,7 +221,7 @@ async function repoFiles(current?: vscode.Uri): Promise<RepoFile[]> {
             } catch { continue; }
         }
         if (text.length > 12000 || text.includes('\u0000') || !text.trim()) { continue; }
-        files.push({ path: relPath(u), text });
+        files.push({ path: relPath(u), text: text.replace(/\r\n/g, '\n') });
     }
     files.sort((a, b) => a.path.localeCompare(b.path));
     let total = 0;
@@ -303,6 +304,7 @@ function schedulePrime(delayMs = 1500) {
 async function writeCode() {
     const editor = codeEditor();
     if (!editor || !ensureOrchestrator()) { return; }
+    await useLf(editor);
     schedulePrime(0);   // usually a no-op: the file is already prefilled
     const cursor = editor.selection.active;
     const { text, start } = fileContext(editor.document, cursor.line);
@@ -323,6 +325,7 @@ async function startDemo(request?: string) {
     const editor = codeEditor();
     if (!editor) { vscode.window.showWarningMessage('DuckyCode: open the demo file first.'); return; }
     if (!ensureOrchestrator()) { return; }
+    if (!DOC_LANGUAGES.has(editor.document.languageId)) { await useLf(editor); }
     const d = demoPrompt(editor.document);
     const text = request ?? d.request;
     if (!text) { vscode.window.showWarningMessage('DuckyCode: set duckyCode.demoRequest.'); return; }
@@ -515,6 +518,18 @@ async function undoEdits() {
 /** Explain mode: highlight the part that starts with `target` (its whole indented block) and bring it into view. */
 const created = new Set<string>();   // files DuckyCode created (Undo deletes them)
 
+/** DuckyCode's offsets count a line break as one character. In a file with Windows line endings (\r\n), VS Code
+ *  turns each typed \n into two characters, so typing would drift one character per line: switch the file to \n
+ *  first (Undo still restores the original text). */
+async function useLf(editor: vscode.TextEditor) {
+    if (editor.document.eol !== vscode.EndOfLine.CRLF) { return; }
+    const watched = generating && editor.document === doc;
+    if (watched) { echoes++; }
+    const ok = await editor.edit(eb => eb.setEndOfLine(vscode.EndOfLine.LF));
+    if (watched && !ok) { echoes--; }
+    log.appendLine(`switched ${relPath(editor.document.uri)} to LF line endings for typing (${ok ? 'ok' : 'failed'})`);
+}
+
 /** `@@ open <path>`: bring that file up (creating it if needed); typing, edits and shows continue there. */
 async function openFile(p: string) {
     const uri = resolveRepoPath(p);
@@ -536,6 +551,7 @@ async function openFile(p: string) {
     clearDecorations();
     const column = lastEditor?.viewColumn ?? vscode.ViewColumn.One;
     const ed = await vscode.window.showTextDocument(d, { viewColumn: column, preserveFocus: false, preview: false });
+    if (!explaining) { await useLf(ed); }
     lastEditor = ed;
     doc = d;
     rep = undefined;
