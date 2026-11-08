@@ -92,6 +92,9 @@ fn classify(line: &str, mode: &Mode) -> Option<Class> {
     } else if s == "@" || "<<<<<<<".starts_with(s) || ">>>>>>>".starts_with(s) || s.chars().all(|c| c == '=') {
         return None;
     }
+    if *mode == Mode::Normal && could_be_prose(line) {
+        return None; // hold it until the line is complete: a sentence is speech, not code
+    }
     for m in MARKERS {
         if s.len() < m.len() {
             if m.starts_with(s) {
@@ -118,6 +121,24 @@ fn classify(line: &str, mode: &Mode) -> Option<Class> {
 fn is_stray_marker(s: &str) -> bool {
     let t = s.trim();
     (t.len() >= 5 && t.chars().all(|c| c == '=')) || t.starts_with(">>>>>>>")
+}
+
+/// A line at the start of the line that begins with a capital letter and has no code characters (yet) might be a
+/// spoken sentence the model forgot to mark (e.g. talking through a diagram). Never valid code at column 0.
+fn could_be_prose(line: &str) -> bool {
+    let first = line.chars().next();
+    first.is_some_and(|c| c.is_ascii_uppercase()) && !line.contains(|c| "=([{_<>\"`;#@".contains(c))
+}
+
+/// A whole line that reads as an English sentence rather than code.
+fn is_prose(line: &str) -> bool {
+    let t = line.trim_end();
+    if !could_be_prose(t) {
+        return false;
+    }
+    let words: Vec<&str> = t.split_whitespace().collect();
+    let wordy = words.iter().filter(|w| w.trim_matches(|c: char| ",.!?'’:-".contains(c)).chars().all(|c| c.is_alphabetic() || c == '\'' || c == '’' || c == '-')).count();
+    words.len() >= 4 && wordy * 10 >= words.len() * 8
 }
 
 const IMPORT_KEYWORDS: [&str; 7] = ["import ", "from ", "use ", "#include", "using ", "extern crate ", "package "];
@@ -332,7 +353,16 @@ impl Splitter {
             }
             mode @ (Mode::Normal | Mode::Replace) => {
                 self.mode = mode;
-                match self.class.or_else(|| classify(&line, &self.mode)) {
+                if self.class.is_none() && self.mode == Mode::Normal && is_prose(&line) {
+                    out.push(Item::Speak { kind: Speech::Narrate, text: line.trim().to_string(), raw_end: self.raw_len });
+                    return;
+                }
+                let class = match self.class.or_else(|| classify(&line, &self.mode)) {
+                    // a held capitalised line that turned out not to be a sentence: it is code
+                    None if could_be_prose(&line) => Some(Class::Code),
+                    other => other,
+                };
+                match class {
                     Some(Class::Speech(Some(kind))) => {
                         let text = speech_text(&line);
                         if !text.is_empty() {
@@ -406,6 +436,14 @@ mod tests {
         let out = run(&["@@ open weather/cache.py\nx = 1\n@@ open `weather/api.py`\n"]);
         assert!(matches!(&out[0], Item::Open { path, .. } if path == "weather/cache.py"));
         assert!(matches!(&out[2], Item::Open { path, .. } if path == "weather/api.py"));
+    }
+
+    #[test]
+    fn unmarked_sentences_are_spoken_not_typed() {
+        let out = run(&["@@ diagram\ngraph TD\nA-->B\n@@ end\nSo the handler checks the cache first, then calls upstream.\nCACHE = LRUCache(10)\nForecast(city)\n"]);
+        assert!(matches!(&out[1], Item::Speak { text, .. } if text.starts_with("So the handler")), "{out:?}");
+        let typed: String = out.iter().filter_map(|i| match i { Item::Code { text, .. } => Some(text.as_str()), _ => None }).collect();
+        assert_eq!(typed, "CACHE = LRUCache(10)\nForecast(city)\n");
     }
 
     #[test]
