@@ -128,11 +128,11 @@ export function activate(ctx: vscode.ExtensionContext) {
         vscode.commands.registerCommand('duckyCode.stop', stopAll),
         vscode.commands.registerCommand('duckyCode.togglePlay', () => generating ? stopAll() : startDemo()),
         vscode.commands.registerCommand('duckyCode.say', (text: string) => sayText(String(text ?? ''))),
-        vscode.commands.registerCommand('duckyCode.reset', undoEdits),
+        vscode.commands.registerCommand('duckyCode.reset', () => undoEdits()),
         vscode.commands.registerCommand('duckyCode.explain', explainCode),
         vscode.commands.registerCommand('duckyCode.clear', clearConversation),
         vscode.commands.registerCommand('duckyCode.acceptEdits', acceptEdits),
-        vscode.commands.registerCommand('duckyCode.undoEdits', undoEdits),
+        vscode.commands.registerCommand('duckyCode.undoEdits', () => undoEdits()),
         vscode.commands.registerCommand('duckyCode.toggleMode', () => setManual(!manualMode)),
         vscode.commands.registerCommand('duckyCode.continue', continueRun),
         vscode.commands.registerCommand('duckyCode.stopServer', stopOrchestrator),
@@ -424,6 +424,7 @@ function continueRun() {
 /** Clear button: forget the conversation and start fresh; the code is not touched. */
 async function clearConversation() {
     await stopAll();
+    await undoEdits(true);   // the eraser also puts the code back the way it was
     send({ type: 'clear' });
     doc = undefined;
     applied = 0;
@@ -490,8 +491,8 @@ function acceptEdits() {
 }
 
 /** Undo: put the file back the way it was before DuckyCode's changes, and pre-bake the demo again. */
-async function undoEdits() {
-    await stopAll();
+async function undoEdits(quiet = false) {
+    if (!quiet) { await stopAll(); }
     const changed = changedFiles();
     if (!changed.length && !created.size) { return; }
     const we = new vscode.WorkspaceEdit();
@@ -512,7 +513,7 @@ async function undoEdits() {
     lastPrimed = '';
     schedulePrime(0);
     setUi('idle');
-    caption('changes undone', 'status');
+    if (!quiet) { caption('changes undone', 'status'); }
 }
 
 /** Explain mode: highlight the part that starts with `target` (its whole indented block) and bring it into view. */
@@ -1100,6 +1101,7 @@ function startOrchestrator(bin: string, remoteHost: string, audioPresent: boolea
         }
         if (orch === child) {
             orch = undefined;
+            postPanel({ type: 'busy', on: code === 3 });   // still queued: keep spinning
             const waiting = code === 3 ? '$(clock) DuckyCode: waiting for a GPU node' : '$(error) DuckyCode: not connected';
             finish(waiting);
             if (lastStatus && (code === 3 || code === 4)) { caption(lastStatus, 'status'); }
@@ -1213,6 +1215,8 @@ function onMessage(line: string) {
             // Backend not ready yet (queued for a node, loading the model, warming up) or just became ready.
             lastStatus = msg.text;
             postPanel({ type: 'progress', value: msg.state === 'ready' ? null : (msg.progress ?? null) });
+            // Anything but ready (queued, loading, warming up, preparing): the mic ring spins.
+            postPanel({ type: 'busy', on: msg.state !== 'ready' && msg.state !== 'nojob' });
             if (msg.state === 'ready') {
                 setStatus('$(comment-discussion) DuckyCode: ready');
                 caption(generating ? 'thinking…' : 'ready', 'status');
@@ -1473,7 +1477,7 @@ function panelHtml(webview: vscode.Webview, mermaidUri: vscode.Uri): string {
 </div>
 <div id="status"></div>
 <div class="controls">
-  <button id="clear" class="round small" title="Clear the conversation (keeps the code)" aria-label="Clear the conversation">${ICONS.clear}</button>
+  <button id="clear" class="round small" title="Start over: clear the conversation and undo its code changes" aria-label="Start over">${ICONS.clear}</button>
   <button id="mic" class="round" title="Talk to DuckyCode (press, talk, press again)" aria-label="Talk to DuckyCode" aria-pressed="false">${ICONS.mic}</button>
   <button id="play" class="round small" title="Start pair programming" aria-label="Start pair programming">${ICONS.play}</button>
 </div>
@@ -1509,6 +1513,7 @@ function panelHtml(webview: vscode.Webview, mermaidUri: vscode.Uri): string {
   let progress = null;   // 0..1 while a measurable wait is going on, else null
   let diagrams = 0;
   let live = false;           // hands-free listening on
+  let busy = false;           // the backend is getting ready (queued, loading, warming up, preparing)
   let micState = 'idle';
   let streaming = null;       // the line being revealed as it is spoken: { words, timer }
 
@@ -1541,7 +1546,8 @@ function panelHtml(webview: vscode.Webview, mermaidUri: vscode.Uri): string {
     tick();
   }
   function applyMic() {
-    $('mic').className = 'round ' + micState + (live ? ' live' : '');
+    const state = busy && micState === 'idle' ? 'thinking' : micState;
+    $('mic').className = 'round ' + state + (live ? ' live' : '');
     $('mic').setAttribute('aria-pressed', String(live));
     applyProgress();
   }
@@ -1626,6 +1632,9 @@ function panelHtml(webview: vscode.Webview, mermaidUri: vscode.Uri): string {
       setStatus(m.state === 'typing' && tps ? s + '  ·  ' + tps : s);
     } else if (m.type === 'endstream') {
       finishStream();
+    } else if (m.type === 'busy') {
+      busy = !!m.on;
+      applyMic();
     } else if (m.type === 'handsfree') {
       live = !!m.on;
       applyMic();
