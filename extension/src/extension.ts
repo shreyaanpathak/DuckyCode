@@ -1531,8 +1531,21 @@ function panelHtml(webview: vscode.Webview, mermaidUri: vscode.Uri): string {
   }
 
   if (window.mermaid) {
+    // Plain, high-contrast diagrams that match the editor: neutral boxes, a duck-yellow outline, readable text.
     const dark = !document.body.classList.contains('vscode-light');
-    window.mermaid.initialize({ startOnLoad: false, securityLevel: 'strict', theme: dark ? 'dark' : 'default' });
+    const c = dark
+      ? { bg: '#1e1e1e', box: '#2d2d30', text: '#f3f3f3', line: '#c8c8c8', edge: '#ffc83d' }
+      : { bg: '#ffffff', box: '#f7f7f7', text: '#1f1f1f', line: '#555555', edge: '#b8860b' };
+    window.mermaid.initialize({ startOnLoad: false, securityLevel: 'strict', theme: 'base',
+      flowchart: { htmlLabels: false, curve: 'basis' },
+      themeVariables: {
+        darkMode: dark, background: c.bg, fontSize: '14px',
+        primaryColor: c.box, primaryTextColor: c.text, primaryBorderColor: c.edge,
+        secondaryColor: c.box, secondaryTextColor: c.text, secondaryBorderColor: c.edge,
+        tertiaryColor: c.box, tertiaryTextColor: c.text, tertiaryBorderColor: c.edge,
+        mainBkg: c.box, nodeBorder: c.edge, nodeTextColor: c.text, textColor: c.text,
+        lineColor: c.line, edgeLabelBackground: c.bg, clusterBkg: c.bg, clusterBorder: c.line, titleColor: c.text,
+      } });
   }
 
   function setStatus(text) { $('status').textContent = text; }
@@ -1557,7 +1570,9 @@ function panelHtml(webview: vscode.Webview, mermaidUri: vscode.Uri): string {
     const div = addBubble('diagram');
     try {
       if (!window.mermaid) { throw new Error('renderer not loaded'); }
-      const { svg } = await window.mermaid.render('ducky-diagram-' + (++diagrams), source);
+      // Drop any colours the model picked itself (style / classDef / class / linkStyle lines).
+      const plain = source.split('\\n').filter(l => !/^\\s*(style|classDef|class|linkStyle)\\s/.test(l)).join('\\n');
+      const { svg } = await window.mermaid.render('ducky-diagram-' + (++diagrams), plain);
       div.innerHTML = svg;   // sanitized by mermaid (securityLevel strict)
     } catch (e) {
       const pre = document.createElement('pre');
