@@ -1,6 +1,10 @@
-# DuckyCode
+<p align="center">
+  <img src="docs/logo.svg" alt="DuckyCode logo: a yellow duck in a circle" width="140">
+</p>
 
-**This code ducks!!**
+<h1 align="center">DuckyCode</h1>
+
+<p align="center"><b>This code ducks!!</b></p>
 
 DuckyCode is an AI pair programmer that types into your editor at human speed while explaining its reasoning out loud. Talk over it at any time: ask a question, say "make that 256", or tell it you're confused and it draws a diagram.
 
