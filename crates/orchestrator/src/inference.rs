@@ -220,6 +220,16 @@ const SLOT: u32 = 0;
 /// cached, to pre-bake a known request, to pay the first-request cost at startup, and to prefill an
 /// interjection's prefix while the user is still talking.
 pub async fn prefill(base_url: &str, messages: Value) -> Result<()> {
+    prefill_with_progress(base_url, messages, None, "").await
+}
+
+/// Prefill, reporting how far along it is (the editor shows it as a filling ring).
+pub async fn prefill_with_progress(
+    base_url: &str,
+    messages: Value,
+    status: Option<&mpsc::Sender<vscode_bridge::OrchestratorMessage>>,
+    what: &str,
+) -> Result<()> {
     let body = json!({
         "messages": messages,
         "max_tokens": 1,
@@ -227,15 +237,65 @@ pub async fn prefill(base_url: &str, messages: Value) -> Result<()> {
         "id_slot": SLOT,
         "chat_template_kwargs": {"enable_thinking": false},
     });
-    let resp = client()?
-        .post(format!("{base_url}/v1/chat/completions"))
-        .json(&body)
-        .send()
-        .await?;
+    stream_collect(base_url, body, status, what).await.map(|_| ())
+}
+
+/// A streamed completion collected whole, with prompt progress sent as status updates.
+async fn stream_collect(
+    base_url: &str,
+    mut body: Value,
+    status: Option<&mpsc::Sender<vscode_bridge::OrchestratorMessage>>,
+    what: &str,
+) -> Result<String> {
+    body["stream"] = json!(true);
+    body["return_progress"] = json!(true);
+    let resp = client()?.post(format!("{base_url}/v1/chat/completions")).json(&body).send().await?;
     if !resp.status().is_success() {
-        bail!("prefill request failed: {}", resp.status());
+        let code = resp.status();
+        bail!("llama-server returned {code}: {}", resp.text().await.unwrap_or_default());
     }
-    Ok(())
+    let mut stream = resp.bytes_stream();
+    let (mut buf, mut text, mut last_pct) = (Vec::<u8>::new(), String::new(), -100i64);
+    while let Some(chunk) = stream.next().await {
+        buf.extend_from_slice(&chunk?);
+        while let Some(nl) = buf.iter().position(|&b| b == b'\n') {
+            let line: Vec<u8> = buf.drain(..=nl).collect();
+            let line = String::from_utf8_lossy(&line);
+            let Some(data) = line.trim().strip_prefix("data:").map(str::trim) else { continue };
+            if data == "[DONE]" {
+                return Ok(text);
+            }
+            let Ok(v) = serde_json::from_str::<Value>(data) else { continue };
+            if let Some(err) = v.get("error") {
+                bail!("llama-server error: {err}");
+            }
+            if let (Some(p), Some(status)) = (v.get("prompt_progress"), status) {
+                if let Some(msg) = progress_status(p, &mut last_pct, what) {
+                    let _ = status.send(msg).await;
+                }
+            }
+            if let Some(t) = v["choices"][0]["delta"]["content"].as_str() {
+                text.push_str(t);
+            }
+        }
+    }
+    Ok(text)
+}
+
+/// A "prefilling, X%" status from llama-server's prompt_progress (`processed` includes the cached prefix).
+fn progress_status(p: &Value, last_pct: &mut i64, what: &str) -> Option<vscode_bridge::OrchestratorMessage> {
+    let (total, cache, processed) = (p["total"].as_i64().unwrap_or(0), p["cache"].as_i64().unwrap_or(0), p["processed"].as_i64().unwrap_or(0));
+    let (todo, done) = ((total - cache).max(0), (processed - cache).max(0));
+    let pct = if todo > 0 { done * 100 / todo } else { 100 };
+    if todo == 0 || (pct - *last_pct < 5 && pct < 100) {
+        return None;
+    }
+    *last_pct = pct;
+    Some(vscode_bridge::OrchestratorMessage::Status {
+        state: "prefilling".into(),
+        text: format!("{what}: {pct}% ({done} of {todo} new tokens, {cache} already cached)"),
+        progress: Some(done as f64 / todo as f64),
+    })
 }
 
 /// Save or restore the slot's prompt cache to/from a file in the server's --slot-save-path folder.
@@ -264,7 +324,13 @@ pub async fn model_id(base_url: &str) -> String {
 /// Prefill `messages` and generate the rest of the current line (used to pre-bake the opening plan sentence,
 /// so a demo can start speaking the instant Start is pressed). The line stays in the slot's cache.
 /// `prefill` is the assistant prefill: a non-streamed reply echoes it before the continuation, so it is removed.
-pub async fn complete_line(base_url: &str, messages: Value, prefill: &str) -> Result<String> {
+
+pub async fn complete_line_with_progress(
+    base_url: &str,
+    messages: Value,
+    prefill: &str,
+    status: Option<&mpsc::Sender<vscode_bridge::OrchestratorMessage>>,
+) -> Result<String> {
     let body = json!({
         "messages": messages,
         "max_tokens": 96,
@@ -274,16 +340,8 @@ pub async fn complete_line(base_url: &str, messages: Value, prefill: &str) -> Re
         "id_slot": SLOT,
         "chat_template_kwargs": {"enable_thinking": false},
     });
-    let resp = client()?
-        .post(format!("{base_url}/v1/chat/completions"))
-        .json(&body)
-        .send()
-        .await?;
-    if !resp.status().is_success() {
-        bail!("completion request failed: {}", resp.status());
-    }
-    let v: Value = resp.json().await?;
-    let content = v["choices"][0]["message"]["content"].as_str().unwrap_or("");
+    let content = stream_collect(base_url, body, status, "Reading the code").await?;
+    let content = content.as_str();
     let line = content.strip_prefix(prefill).unwrap_or(content);
     if line.contains('\n') || line.contains("```") {
         bail!("unexpected completion (the prefill was not continued): {content:?}");
@@ -364,15 +422,8 @@ pub async fn stream_chat(
                 bail!("llama-server error: {err}");
             }
             if let Some(p) = v.get("prompt_progress") {
-                // `processed` counts the cached prefix too; what is being prefilled now is the rest.
-                let (total, cache, processed) = (p["total"].as_i64().unwrap_or(0), p["cache"].as_i64().unwrap_or(0), p["processed"].as_i64().unwrap_or(0));
-                let (todo, done) = ((total - cache).max(0), (processed - cache).max(0));
-                let pct = if todo > 0 { done * 100 / todo } else { 100 };
-                if todo > 0 && (pct - last_pct >= 5 || pct >= 100) {
-                    last_pct = pct;
-                    let text = format!("Reading your code: {done} of {todo} new tokens ({cache} already cached)");
-                    let progress = Some(done as f64 / todo as f64);
-                    let _ = status.send(vscode_bridge::OrchestratorMessage::Status { state: "prefilling".into(), text, progress }).await;
+                if let Some(msg) = progress_status(p, &mut last_pct, "Reading your code") {
+                    let _ = status.send(msg).await;
                 }
             }
             if let Some(text) = v["choices"][0]["delta"]["content"].as_str() {

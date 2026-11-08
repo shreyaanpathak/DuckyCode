@@ -1394,8 +1394,16 @@ function panelHtml(webview: vscode.Webview, mermaidUri: vscode.Uri): string {
   .msg .w.on { opacity: 1; }
   .msg .k { display: block; font-size: 10.5px; text-transform: uppercase; letter-spacing: .08em; color: var(--muted); margin-bottom: 2px; }
   .msg.past { opacity: .62; }
-  .msg.diagram { max-width: 100%; width: 100%; background: var(--vscode-editor-background); overflow-x: auto; text-align: center; }
-  .msg.diagram svg { max-width: 100%; height: auto; }
+  .msg.diagram { max-width: 100%; width: 100%; background: var(--vscode-editor-background); overflow-x: auto; text-align: center;
+                 cursor: zoom-in; padding: 14px; }
+  .msg.diagram.past { opacity: 1; }
+  .msg.diagram svg { max-width: 100%; height: auto; min-width: min(100%, 320px); }
+  .msg.diagram svg text, .msg.diagram svg .nodeLabel { font-size: 15px !important; font-weight: 500; }
+  .msg.diagram .hint { display: block; font-size: 11px; color: var(--muted); margin-top: 6px; }
+  /* Click a diagram to see it full size over the panel; click again to close. */
+  .msg.diagram.zoom { position: fixed; inset: 8px; z-index: 10; max-width: none; overflow: auto; cursor: zoom-out;
+                      box-shadow: 0 8px 40px rgba(0,0,0,.5); animation: none; }
+  .msg.diagram.zoom svg { max-width: none; width: max(100%, 900px); }
   .msg.diagram pre { text-align: left; margin: 0; white-space: pre-wrap; font-size: 12px; }
   @keyframes rise { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
 
@@ -1562,7 +1570,7 @@ function panelHtml(webview: vscode.Webview, mermaidUri: vscode.Uri): string {
       flowchart: { htmlLabels: false, curve: 'basis' },
       themeVariables: {
         darkMode: dark, background: c.bg, fontSize: '14px',
-        primaryColor: c.box, primaryTextColor: c.text, primaryBorderColor: c.edge,
+        primaryColor: c.box, primaryTextColor: c.text, primaryBorderColor: c.edge, fontFamily: 'var(--vscode-font-family), sans-serif',
         secondaryColor: c.box, secondaryTextColor: c.text, secondaryBorderColor: c.edge,
         tertiaryColor: c.box, tertiaryTextColor: c.text, tertiaryBorderColor: c.edge,
         mainBkg: c.box, nodeBorder: c.edge, nodeTextColor: c.text, textColor: c.text,
@@ -1593,9 +1601,16 @@ function panelHtml(webview: vscode.Webview, mermaidUri: vscode.Uri): string {
     try {
       if (!window.mermaid) { throw new Error('renderer not loaded'); }
       // Drop any colours the model picked itself (style / classDef / class / linkStyle lines).
-      const plain = source.split('\\n').filter(l => !/^\\s*(style|classDef|class|linkStyle)\\s/.test(l)).join('\\n');
+      // Top to bottom fits a narrow side panel far better than left to right (which shrinks the text).
+      const plain = source.split('\\n').filter(l => !/^\\s*(style|classDef|class|linkStyle)\\s/.test(l)).join('\\n')
+        .replace(/^(\\s*(?:graph|flowchart))\\s+(LR|RL)\\b/m, '$1 TD');
       const { svg } = await window.mermaid.render('ducky-diagram-' + (++diagrams), plain);
       div.innerHTML = svg;   // sanitized by mermaid (securityLevel strict)
+      const hint = document.createElement('span');
+      hint.className = 'hint';
+      hint.textContent = 'click to enlarge';
+      div.appendChild(hint);
+      div.onclick = () => { div.classList.toggle('zoom'); hint.textContent = div.classList.contains('zoom') ? 'click to close' : 'click to enlarge'; };
     } catch (e) {
       const pre = document.createElement('pre');
       pre.textContent = source;

@@ -112,7 +112,8 @@ async fn main() -> Result<()> {
                 let doing = if label == "file" { "Pre-reading the file…" } else { "Catching up on what you said…" };
                 let _ = out.send(Msg::Status { state: "prefilling".into(), text: doing.into(), progress: None }).await;
                 let t0 = std::time::Instant::now();
-                match inference::prefill(&url, msgs).await {
+                let what = if label == "file" { "Reading the code" } else { "Listening" };
+                match inference::prefill_with_progress(&url, msgs, Some(&out), what).await {
                     Ok(()) => info!("prefilled {label} in {:.1}s", t0.elapsed().as_secs_f64()),
                     Err(e) => error!("prefill of {label} failed: {e}"),
                 }
@@ -153,7 +154,7 @@ async fn main() -> Result<()> {
                             }
                         }
                         if store.lock().unwrap().is_none() {
-                            match inference::complete_line(&url, msgs, &prefill).await {
+                            match inference::complete_line_with_progress(&url, msgs, &prefill, Some(&out)).await {
                                 Ok(line) if !line.trim().is_empty() => {
                                     info!("pre-baked request and opening in {:.1}s: {}", t0.elapsed().as_secs_f64(), line.trim());
                                     if let Some(s) = &saved {
