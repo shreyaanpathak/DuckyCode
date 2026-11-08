@@ -239,10 +239,28 @@ function resolveRepoPath(p: string): vscode.Uri | undefined {
     return vscode.Uri.joinPath(root.uri, ...clean.split('/'));
 }
 
-/** Path and the rest of the repository, for a request or prime about this document. */
-async function repoContext(document: vscode.TextDocument): Promise<{ path?: string; files: RepoFile[] }> {
+const DOC_LANGUAGES = new Set(['markdown', 'plaintext', 'json', 'jsonc', 'restructuredtext', 'log', 'ignore', 'properties', 'csv']);
+const EXT_LANGUAGE: Record<string, string> = {
+    py: 'python', ts: 'typescript', tsx: 'typescriptreact', js: 'javascript', jsx: 'javascriptreact', rs: 'rust',
+    go: 'go', java: 'java', rb: 'ruby', c: 'c', h: 'c', cpp: 'cpp', hpp: 'cpp', cs: 'csharp',
+};
+
+/** Path and the rest of the repository, for a request or prime about this document. When the open file is not
+ *  code (a README, notes), the code is written in the repository's main language, in the files it opens. */
+async function repoContext(document: vscode.TextDocument): Promise<{ path?: string; files: RepoFile[]; language?: string }> {
     const inRepo = !!vscode.workspace.getWorkspaceFolder(document.uri);
-    return { path: inRepo ? relPath(document.uri) : undefined, files: inRepo ? await repoFiles(document.uri) : [] };
+    const files = inRepo ? await repoFiles(document.uri) : [];
+    const out: { path?: string; files: RepoFile[]; language?: string } = { path: inRepo ? relPath(document.uri) : undefined, files };
+    if (DOC_LANGUAGES.has(document.languageId)) {
+        const counts = new Map<string, number>();
+        for (const f of files) {
+            const lang = EXT_LANGUAGE[f.path.split('.').pop() ?? ''];
+            if (lang) { counts.set(lang, (counts.get(lang) ?? 0) + 1); }
+        }
+        const main = [...counts.entries()].sort((a, b) => b[1] - a[1])[0];
+        if (main) { out.language = main[0]; }
+    }
+    return out;
 }
 
 function cursorHint(document: vscode.TextDocument, pos: vscode.Position, start: number): string {
@@ -366,12 +384,17 @@ async function explainCode() {
     if (generating) { await stopAll(); }
     const sel = editor.selection;
     const d = editor.document;
-    const request = sel.isEmpty
+    const repo = await repoContext(d);
+    const tour = sel.isEmpty && repo.files.length > 0;
+    const request = tour
+        ? 'Walk me through this codebase: what it is for, then each file that matters, opening it as you go, in the ' +
+          'order a request flows through the code (entry point first). Show the key part of each file and explain ' +
+          'how the pieces fit together.'
+        : sel.isEmpty
         ? 'Walk me through this file.'
         : `Explain the part I highlighted (lines ${sel.start.line + 1} to ${sel.end.line + 1}; show it, and open other files where it helps to follow the code):\n\`\`\`\n${d.getText(sel)}\n\`\`\``;
     const { text, start } = fileContext(d, sel.active.line);
-    caption(sel.isEmpty ? 'Explain this file' : `Explain lines ${sel.start.line + 1} to ${sel.end.line + 1}`, 'task');
-    const repo = await repoContext(d);
+    caption(tour ? 'Explain this codebase' : sel.isEmpty ? 'Explain this file' : `Explain lines ${sel.start.line + 1} to ${sel.end.line + 1}`, 'task');
     begin(editor, d.offsetAt(sel.active), { type: 'request', text: request, context: text, language: d.languageId, ...repo,
         cursor: cursorHint(d, sel.active, start) }, 'explain');
 }
@@ -1378,7 +1401,7 @@ function panelHtml(webview: vscode.Webview, mermaidUri: vscode.Uri): string {
     <button id="modeAuto" title="Auto: writes straight through">Auto</button>
     <button id="modeStep" title="Step: pauses after each part to check it makes sense">Step</button>
   </div>
-  <button id="explain" class="pill" title="Explain the selected code (or the whole file) without changing it">${ICONS.bulb}Explain</button>
+  <button id="explain" class="pill" title="Explain the codebase, or just the code you highlighted, without changing it">${ICONS.bulb}Explain</button>
 </header>
 <div id="welcome"><div class="duck"><svg viewBox="0 0 64 64" aria-hidden="true"><ellipse cx="30" cy="44" rx="22" ry="13" fill="#ffd23f"/><path d="M10 40c-4-1-6-5-4-8 3 2 6 3 9 3z" fill="#ffd23f"/><circle cx="38" cy="24" r="12" fill="#ffd23f"/><path d="M48 24c6 0 10 1 11 3-2 3-7 3-12 2z" fill="#ff8c1a"/><circle cx="41" cy="21" r="2.2" fill="#1f1f1f"/><path d="M22 44c5 5 14 5 18 0" stroke="#e6b400" stroke-width="2.5" fill="none" stroke-linecap="round"/></svg></div><h1>DuckyCode</h1><p>This code ducks!!</p></div>
 <div id="transcript" aria-live="polite"></div>
@@ -1440,11 +1463,11 @@ function panelHtml(webview: vscode.Webview, mermaidUri: vscode.Uri): string {
   }
   /** Show a spoken line word by word, at the pace it is being said. */
   function streamText(div, text, ms) {
-    const parts = text.split(/(\s+)/);
+    const parts = text.split(/(\\s+)/);
     const words = [];
     for (const p of parts) {
       if (!p) { continue; }
-      if (/^\s+$/.test(p)) { div.appendChild(document.createTextNode(p)); continue; }
+      if (/^\\s+$/.test(p)) { div.appendChild(document.createTextNode(p)); continue; }
       const w = document.createElement('span');
       w.className = 'w';
       w.textContent = p;

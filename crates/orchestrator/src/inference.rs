@@ -147,12 +147,21 @@ fn repo_block(files: &[vscode_bridge::RepoFile], path: Option<&str>, context: Op
             out.push_str(&format!("{}:\n```{flang}\n{}\n```\n\n", f.path, f.text.trim_end()));
         }
     }
-    let block = file_block(context, lang);
+    let block = file_block(context, path.and_then(fence_lang_for_path).unwrap_or(lang));
     match path {
         Some(p) => out.push_str(&block.replacen("File:", &format!("Open file ({p}):"), 1)),
         None => out.push_str(&block),
     }
+    if path.is_some_and(is_doc_path) {
+        out.push_str("\n\n(The open file is documentation: it is just what the user has open. Do not write in it unless \
+            asked; begin with `@@ open` of the file you will change or explain.)");
+    }
     out
+}
+
+fn is_doc_path(path: &str) -> bool {
+    let p = path.to_ascii_lowercase();
+    [".md", ".txt", ".rst", ".markdown"].iter().any(|e| p.ends_with(e)) || p.ends_with("readme")
 }
 
 fn fence_lang_for_path(path: &str) -> Option<&'static str> {
