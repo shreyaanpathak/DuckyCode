@@ -1,0 +1,112 @@
+{
+  "name": "duckycode",
+  "displayName": "DuckyCode",
+  "description": "This code ducks! A calm AI pair programmer that types at human speed and explains every line out loud.",
+  "version": "0.7.0",
+  "icon": "media/icon.png",
+  "publisher": "duckycode",
+  "engines": { "vscode": "^1.85.0" },
+  "categories": ["Other", "Machine Learning"],
+  "extensionKind": ["workspace"],
+  "activationEvents": ["onStartupFinished"],
+  "main": "./out/extension.js",
+  "contributes": {
+    "commands": [
+      { "command": "duckyCode.openPanel", "title": "DuckyCode: Open Pair Programming Panel" },
+      { "command": "duckyCode.startDemo", "title": "DuckyCode: Start Pair Programming (demo request)" },
+      { "command": "duckyCode.writeCode", "title": "DuckyCode: Write Code Here" },
+      { "command": "duckyCode.interject", "title": "DuckyCode: Hands-free Listening On/Off" },
+      { "command": "duckyCode.pushToTalk", "title": "DuckyCode: Push to Talk" },
+      { "command": "duckyCode.interrupt", "title": "DuckyCode: Interrupt and Type a Change" },
+      { "command": "duckyCode.stop", "title": "DuckyCode: Stop" },
+      { "command": "duckyCode.togglePlay", "title": "DuckyCode: Start / Stop" },
+      { "command": "duckyCode.reset", "title": "DuckyCode: Undo Its Changes" },
+      { "command": "duckyCode.explain", "title": "DuckyCode: Explain This Code" },
+      { "command": "duckyCode.clear", "title": "DuckyCode: Clear the Conversation" },
+      { "command": "duckyCode.acceptEdits", "title": "DuckyCode: Keep Its Changes" },
+      { "command": "duckyCode.undoEdits", "title": "DuckyCode: Undo Its Changes" },
+      { "command": "duckyCode.toggleMode", "title": "DuckyCode: Switch Auto / Step Mode" },
+      { "command": "duckyCode.continue", "title": "DuckyCode: Continue (after a check-in)" },
+      { "command": "duckyCode.stopServer", "title": "DuckyCode: Stop Orchestrator" }
+    ],
+    "menus": {
+      "editor/context": [
+        { "command": "duckyCode.explain", "group": "navigation@90" }
+      ]
+    },
+    "keybindings": [
+      { "command": "duckyCode.writeCode", "key": "ctrl+alt+l", "mac": "cmd+alt+l", "when": "editorTextFocus" },
+      { "command": "duckyCode.explain", "key": "ctrl+alt+e", "mac": "cmd+alt+e", "when": "editorTextFocus" },
+      { "command": "duckyCode.interject", "key": "ctrl+alt+m", "mac": "cmd+alt+m" },
+      { "command": "duckyCode.interrupt", "key": "escape", "when": "duckyCode.generating" }
+    ],
+    "configuration": {
+      "title": "DuckyCode",
+      "properties": {
+        "duckyCode.remoteHost": {
+          "type": "string",
+          "default": "",
+          "description": "SSH host (an entry in your ~/.ssh/config, e.g. 'explorer') used to reach the orchestrator while the editor, voice and mic stay local. Leave empty to run the orchestrator on this machine."
+        },
+        "duckyCode.remoteCommand": {
+          "type": "string",
+          "default": "bash duckycode/scripts/launch.sh",
+          "description": "Shell command run on the remote host to start the orchestrator. The default runs it inside the DuckyCode server's Slurm job (on its compute node) with srun, so nothing runs on the login node, and explains if that job is still queued."
+        },
+        "duckyCode.orchestratorPath": {
+          "type": "string",
+          "default": "",
+          "description": "Path to the duckycode orchestrator binary (defaults to a bundled or locally built one)."
+        },
+        "duckyCode.llamaServerUrl": {
+          "type": "string",
+          "default": "",
+          "description": "URL of the running llama-server. Leave empty to use the one serve_demo.sh recorded in ~/.duckycode/server_url."
+        },
+        "duckyCode.whisperUrl": {
+          "type": "string",
+          "default": "",
+          "description": "URL of a whisper.cpp whisper-server for speech-to-text (e.g. http://127.0.0.1:8081)."
+        },
+        "duckyCode.demoRequest": {
+          "type": "string",
+          "default": "Add an LRU cache class with get and put that are both O(1), and a cached_forecast(city) helper that uses it.",
+          "description": "The request the Start Pair Programming button sends (pre-baked into the cache while the panel is open)."
+        },
+        "duckyCode.typingCps": {
+          "type": "number",
+          "default": 10,
+          "minimum": 2,
+          "maximum": 30,
+          "description": "Starting typing speed in characters per second; it then adapts to the model's measured speed."
+        },
+        "duckyCode.tts": {
+          "type": "string",
+          "enum": ["none", "auto", "piper", "say", "espeak", "powershell"],
+          "default": "none",
+          "description": "Voice used by the orchestrator when the DuckyCode Audio extension is not installed."
+        },
+        "duckyCode.repoChars": {
+          "type": "number",
+          "default": 24000,
+          "description": "How much of the rest of the repository (other small source files) DuckyCode reads, in characters. 0 turns it off."
+        },
+        "duckyCode.contextLines": {
+          "type": "number",
+          "default": 300,
+          "description": "Maximum file lines sent as context. Shorter files are sent whole; longer ones as a window around the cursor that moves in 100-line steps so it stays cached."
+        }
+      }
+    }
+  },
+  "scripts": {
+    "compile": "tsc -p ./",
+    "watch": "tsc -watch -p ./",
+    "package": "vsce package"
+  },
+  "devDependencies": {
+    "@types/node": "^20.0.0",
+    "@types/vscode": "^1.85.0",
+    "typescript": "^5.3.0"
+  }
+}

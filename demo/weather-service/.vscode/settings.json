@@ -1,0 +1,3 @@
+{
+  "duckyCode.demoRequest": "Requests are slow because every lookup goes upstream. Add a small LRU cache with a time-to-live in a new weather/cache.py (O(1) get and put, entries expire after FORECAST_TTL_S), and use it in the forecast handler in weather/api.py."
+}

@@ -1,0 +1,10 @@
+target/
+**/node_modules/
+extension/out/
+extension-audio/out/
+extension/bin/
+dist/
+*.vsix
+*.gguf
+.env
+__pycache__/

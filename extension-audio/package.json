@@ -1,0 +1,66 @@
+{
+  "name": "duckycode-audio",
+  "displayName": "DuckyCode Audio",
+  "description": "Speaker and microphone for DuckyCode on your own machine (works when the editor is connected over Remote-SSH)",
+  "version": "0.4.0",
+  "icon": "media/icon.png",
+  "publisher": "duckycode",
+  "engines": { "vscode": "^1.85.0" },
+  "categories": ["Other"],
+  "extensionKind": ["ui"],
+  "activationEvents": ["onStartupFinished"],
+  "main": "./out/extension.js",
+  "contributes": {
+    "commands": [
+      { "command": "duckyAudio.ping", "title": "DuckyCode Audio: Check" },
+      { "command": "duckyAudio.speak", "title": "DuckyCode Audio: Speak" },
+      { "command": "duckyAudio.playWav", "title": "DuckyCode Audio: Play" },
+      { "command": "duckyAudio.stopSpeaking", "title": "DuckyCode Audio: Stop Speaking" },
+      { "command": "duckyAudio.startRecording", "title": "DuckyCode Audio: Start Recording" },
+      { "command": "duckyAudio.stopRecording", "title": "DuckyCode Audio: Stop Recording" },
+      { "command": "duckyAudio.startListening", "title": "DuckyCode Audio: Start Listening" },
+      { "command": "duckyAudio.nextUtterance", "title": "DuckyCode Audio: Next Utterance" },
+      { "command": "duckyAudio.stopListening", "title": "DuckyCode Audio: Stop Listening" },
+      { "command": "duckyAudio.testVoice", "title": "DuckyCode Audio: Test the Speaker" },
+      { "command": "duckyAudio.testMic", "title": "DuckyCode Audio: Test the Microphone" }
+    ],
+    "menus": {
+      "commandPalette": [
+        { "command": "duckyAudio.ping", "when": "false" },
+        { "command": "duckyAudio.speak", "when": "false" },
+        { "command": "duckyAudio.startListening", "when": "false" },
+        { "command": "duckyAudio.nextUtterance", "when": "false" },
+        { "command": "duckyAudio.stopListening", "when": "false" },
+        { "command": "duckyAudio.playWav", "when": "false" },
+        { "command": "duckyAudio.stopSpeaking", "when": "false" },
+        { "command": "duckyAudio.startRecording", "when": "false" },
+        { "command": "duckyAudio.stopRecording", "when": "false" }
+      ]
+    },
+    "configuration": {
+      "title": "DuckyCode Audio",
+      "properties": {
+        "duckyAudio.voice": {
+          "type": "string",
+          "default": "",
+          "description": "Part of the name of an installed voice to use (Windows SAPI, e.g. 'Zira' or 'David'; macOS 'say' voice)."
+        },
+        "duckyAudio.rate": {
+          "type": "number",
+          "default": 0,
+          "minimum": -10,
+          "maximum": 10,
+          "description": "Speaking rate (Windows SAPI scale, -10 to 10)."
+        }
+      }
+    }
+  },
+  "scripts": {
+    "compile": "tsc -p ./"
+  },
+  "devDependencies": {
+    "@types/node": "^20.0.0",
+    "@types/vscode": "^1.85.0",
+    "typescript": "^5.3.0"
+  }
+}

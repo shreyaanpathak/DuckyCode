@@ -1,0 +1,7 @@
+# Speech server (tts_server.py): Kokoro-82M voice + Whisper small.en, on a CUDA GPU.
+# Install torch for your CUDA driver first (e.g. the cu126 wheel), then:
+kokoro==0.9.4
+misaki==0.9.4
+transformers>=4.45
+soundfile
+numpy
