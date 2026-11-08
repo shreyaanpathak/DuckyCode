@@ -647,6 +647,34 @@ function redirect(text: string) {
  *  like typed text: it interrupts the writing at a clean point, answers a check-in, or starts a request.
  *  (DuckyCode's own voice is ignored, so talk while it is typing or between its sentences.) */
 let handsFree = false;
+const heardOverlap: boolean[] = [];   // per hands-free phrase in flight: DuckyCode was talking at the time
+const recentSpeech: Array<{ text: string; at: number }> = [];   // what DuckyCode said lately (to ignore its echo)
+
+function words(t: string): string[] {
+    return t.toLowerCase().replace(/[^a-z0-9' ]+/g, ' ').split(/\s+/).filter(Boolean);
+}
+
+/** What the user said once DuckyCode's own recent words (picked up by the mic from the speakers) are removed:
+ *  runs of three or more words that it just said, in the same order, are its echo. */
+function withoutEcho(text: string): string {
+    const spoken = recentSpeech.filter(s => Date.now() - s.at < 30_000).map(s => words(s.text));
+    const heard = text.split(/\s+/).filter(Boolean);
+    const norm = heard.map(w => words(w)[0] ?? '');
+    const echo = new Array(heard.length).fill(false);
+    for (let i = 0; i < norm.length; i++) {
+        let best = 0;
+        for (const sp of spoken) {
+            for (let j = 0; j < sp.length; j++) {
+                let k = 0;
+                while (i + k < norm.length && j + k < sp.length && norm[i + k] === sp[j + k]) { k++; }
+                best = Math.max(best, k);
+            }
+        }
+        if (best >= 3) { for (let k = 0; k < best; k++) { echo[i + k] = true; } }
+    }
+    const kept = heard.filter((_, i) => !echo[i]);
+    return kept.join(' ').replace(/^[\s,.]+/, '');
+}
 
 async function toggleMic() {
     if (handsFree) {
@@ -660,10 +688,9 @@ async function toggleMic() {
         await audio('startListening');
     } catch (e) {
         const why = e instanceof Error ? e.message : String(e);
-        log.appendLine(`hands-free listening unavailable: ${why}`);
-        vscode.window.showWarningMessage(`DuckyCode: ${why}`);
-        caption('mic unavailable: type in the box instead', 'status');
-        return;
+        log.appendLine(`hands-free listening unavailable (${why}); using press-to-talk instead`);
+        // Older audio extension, or Windows speech recognition unavailable: press to talk, press again to send.
+        return pushToTalk();
     }
     handsFree = true;
     postPanel({ type: 'handsfree', on: true });
@@ -674,8 +701,13 @@ async function toggleMic() {
             try { wav = await audio<string>('nextUtterance'); } catch (e) { log.appendLine(`listening failed: ${e}`); break; }
             if (!handsFree) { break; }
             if (wav) {
-                caption('heard you, transcribing…', 'status');
-                send({ type: 'interject', audio_wav_b64: wav });   // the answer comes back as a transcript
+                let audio64 = wav;
+                let overlap = false;
+                try { const u = JSON.parse(wav); audio64 = u.wav; overlap = !!u.overlap; } catch { /* older audio extension: plain base64 */ }
+                log.appendLine(`hands-free: heard a phrase${overlap ? ' (while speaking)' : ''}, transcribing`);
+                if (!overlap) { caption('heard you, transcribing…', 'status'); }
+                heardOverlap.push(overlap);
+                send({ type: 'interject', audio_wav_b64: audio64 });   // the answer comes back as a transcript
             }
         }
         if (handsFree) { handsFree = false; postPanel({ type: 'handsfree', on: false }); }
@@ -1101,6 +1133,8 @@ function onMessage(line: string) {
                 narrateStart = offset;
                 setStatus(`$(megaphone) ${m.text}`);
                 caption(m.text, m.kind, m.speak ? speechMs(m.text, m.audio_wav_b64) : undefined);
+                recentSpeech.push({ text: m.text, at: Date.now() });
+                if (recentSpeech.length > 8) { recentSpeech.shift(); }
                 decorate();
                 if (m.speak) { void speak(m.id, m.text, m.audio_wav_b64); }
             });
@@ -1119,15 +1153,20 @@ function onMessage(line: string) {
         case 'end_replace':
             if (accepting) { enqueue(endReplace); }
             break;
-        case 'transcript':
+        case 'transcript': {
             // Spoken words go through the same path as typed ones (a check-in answer, a change, a question).
-            if (msg.text.trim()) {
-                void sayText(msg.text);
+            const overlap = handsFree && heardOverlap.length ? heardOverlap.shift()! : false;
+            const text = overlap ? withoutEcho(msg.text) : msg.text;
+            log.appendLine(`transcript: "${msg.text}"${overlap ? ` -> without its own voice: "${text}"` : ''}`);
+            if (overlap && !text.trim()) { break; }   // only its own voice
+            if (text.trim()) {
+                void sayText(text);
             } else {
                 caption(handsFree ? 'listening: just talk' : "didn't catch that: try again, or type it in the box", 'status');
                 setUi(awaitingCheckIn !== undefined ? 'asking' : 'idle');
             }
             break;
+        }
         case 'open': {
             const p = msg.path;
             if (accepting) { enqueue(() => openFile(p)); }

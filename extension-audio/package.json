@@ -2,7 +2,7 @@
   "name": "duckycode-audio",
   "displayName": "DuckyCode Audio",
   "description": "Speaker and microphone for DuckyCode on your own machine (works when the editor is connected over Remote-SSH)",
-  "version": "0.4.0",
+  "version": "0.4.1",
   "icon": "media/icon.png",
   "publisher": "duckycode",
   "engines": { "vscode": "^1.85.0" },

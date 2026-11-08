@@ -9,6 +9,8 @@ import * as path from 'path';
 import * as readline from 'readline';
 
 const isWin = process.platform === 'win32';
+let log: vscode.OutputChannel | undefined;
+function say(line: string) { log?.appendLine(`${new Date().toLocaleTimeString()} ${line}`); }
 const isMac = process.platform === 'darwin';
 
 function which(bin: string): boolean {
@@ -334,6 +336,7 @@ function joinWavs(wavs: Buffer[]): Buffer {
 
 class Listener {
     private parts: Buffer[] = [];
+    private overlap = false;
     private speechAt = 0;
     private flushTimer: NodeJS.Timeout | undefined;
     private ready: Array<string> = [];
@@ -344,10 +347,12 @@ class Listener {
     async start(): Promise<void> {
         if (isWin) {
             this.proc = powershell(LISTEN, { DUCKY_DIR: os.tmpdir() });
+            this.proc.stderr?.on('data', (d: Buffer) => say(`listener error: ${d.toString().trim()}`));
             const lines = readline.createInterface({ input: this.proc.stdout! });
             await new Promise<void>((resolve, reject) => {
                 lines.on('line', raw => {
                     const line = raw.trim();
+                    if (line !== 'speech') { say(`listener: ${line}`); }
                     if (line === 'listening') { resolve(); }
                     else if (line.startsWith('error')) { reject(new Error(`hands-free listening: ${line.slice(6)}`)); }
                     else if (line === 'speech') { this.onSpeech(); }
@@ -387,8 +392,12 @@ class Listener {
         try { wav = fs.readFileSync(file); } catch { return; } finally { fs.rmSync(file, { force: true }); }
         const began = this.speechAt || Date.now();
         this.speechAt = 0;
-        const ownVoice = talking > 0 || began <= talkedUntil + 300;
-        if (!ownVoice && wavPeak(wav) >= 0.004) { this.parts.push(wav); }
+        // DuckyCode's own voice can be in here too (speakers, no echo cancellation): keep it anyway, and let the
+        // editor remove its own words from the transcript, so the user can talk over it.
+        const overlap = talking > 0 || began <= talkedUntil + 300;
+        const peak = wavPeak(wav);
+        say(`heard a phrase: ${(wav.length / 32000).toFixed(1)} s, level ${Math.round(peak * 100)}%${overlap ? ', while DuckyCode was talking' : ''}`);
+        if (peak >= 0.004) { this.parts.push(wav); this.overlap ||= overlap; }
         // A pause inside a sentence splits it into phrases: wait a moment for the rest before sending it.
         if (this.parts.length) { this.flushTimer = setTimeout(() => this.flush(), 900); }
     }
@@ -396,7 +405,8 @@ class Listener {
     private flush() {
         this.flushTimer = undefined;
         if (!this.parts.length) { return; }
-        const b64 = joinWavs(this.parts.splice(0)).toString('base64');
+        const b64 = JSON.stringify({ wav: joinWavs(this.parts.splice(0)).toString('base64'), overlap: this.overlap });
+        this.overlap = false;
         const w = this.waiters.shift();
         if (w) { w(b64); } else { this.ready = [...this.ready.slice(-2), b64]; }
     }
@@ -421,16 +431,20 @@ async function startListening(): Promise<void> {
     if (listener) { return; }
     const l = new Listener();
     listener = l;
+    say('starting hands-free listening');
     try {
         await l.start();
+        say('listening');
     } catch (e) {
+        say(`could not start listening: ${e instanceof Error ? e.message : e}`);
         l.stop();
         if (listener === l) { listener = undefined; }
         throw e;
     }
 }
 
-/** The next thing the user said (base64 WAV), or '' once listening stops. */
+/** The next thing the user said, as JSON {wav: base64 WAV, overlap: DuckyCode was talking}, or '' once
+ *  listening stops. */
 function nextUtterance(): Promise<string> {
     return listener ? listener.next() : Promise.resolve('');
 }
@@ -441,7 +455,9 @@ function stopListening() {
 }
 
 export function activate(ctx: vscode.ExtensionContext) {
+    log = vscode.window.createOutputChannel('DuckyCode Audio');
     ctx.subscriptions.push(
+        log,
         // Lets the main extension check this one is installed (calling it also wakes this extension up).
         vscode.commands.registerCommand('duckyAudio.ping', () => 'ok'),
         vscode.commands.registerCommand('duckyAudio.testVoice', async () => {
