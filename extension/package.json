@@ -2,7 +2,7 @@
   "name": "duckycode",
   "displayName": "DuckyCode",
   "description": "This code ducks! A calm AI pair programmer that types at human speed and explains every line out loud.",
-  "version": "0.7.2",
+  "version": "0.7.3",
   "icon": "media/icon.png",
   "publisher": "duckycode",
   "engines": { "vscode": "^1.85.0" },
@@ -85,6 +85,11 @@
           "enum": ["none", "auto", "piper", "say", "espeak", "powershell"],
           "default": "none",
           "description": "Voice used by the orchestrator when the DuckyCode Audio extension is not installed."
+        },
+        "duckyCode.handsFree": {
+          "type": "boolean",
+          "default": false,
+          "description": "Mic button turns on always-on listening (Windows speech recognition finds when you talk) instead of press-to-talk. Experimental."
         },
         "duckyCode.repoChars": {
           "type": "number",

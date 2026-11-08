@@ -677,6 +677,8 @@ function withoutEcho(text: string): string {
 }
 
 async function toggleMic() {
+    // Press-to-talk is the default (the recorder that is known to work); hands-free listening is opt-in.
+    if (!handsFree && !cfg().get<boolean>('handsFree', false)) { return pushToTalk(); }
     if (handsFree) {
         handsFree = false;
         postPanel({ type: 'handsfree', on: false });
@@ -1456,7 +1458,7 @@ function panelHtml(webview: vscode.Webview, mermaidUri: vscode.Uri): string {
 <div id="status"></div>
 <div class="controls">
   <button id="clear" class="round small" title="Clear the conversation (keeps the code)" aria-label="Clear the conversation">${ICONS.clear}</button>
-  <button id="mic" class="round" title="Hands-free: turn listening on or off" aria-label="Turn hands-free listening on or off" aria-pressed="false">${ICONS.mic}</button>
+  <button id="mic" class="round" title="Talk to DuckyCode (press, talk, press again)" aria-label="Talk to DuckyCode" aria-pressed="false">${ICONS.mic}</button>
   <button id="play" class="round small" title="Start pair programming" aria-label="Start pair programming">${ICONS.play}</button>
 </div>
 <form id="ask" autocomplete="off">
