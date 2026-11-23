@@ -159,6 +159,24 @@ fn is_question(text: &str) -> bool {
         "doesn't", "wouldn't", "shouldn't"].iter().any(|w| t.starts_with(w))
 }
 
+/// Said when the model is still working and nothing is ready to show, instead of going quiet.
+const FILLERS: [&str; 5] = [
+    "Hmm, let me think about this next part.",
+    "Okay, give me a second here.",
+    "Let me work out the details.",
+    "Bear with me, this part is a little tricky.",
+    "Alright, thinking it through.",
+];
+
+/// What to ask the engine for: the user's pace, nudged up while the typing buffer runs low and down while it is
+/// full, so the engine spends no more memory and power than the person can use.
+fn engine_target(base_tps: f64, buffered: usize, gen_cps: f64, cfg: &Config) -> f64 {
+    let rate = if gen_cps > 0.0 { gen_cps } else { cfg.typing_cps };
+    let want = (rate * cfg.buffer_secs).max(1.0);
+    let fill = buffered as f64 / want;                // 1.0 = the buffer is where it should be
+    base_tps * (1.0 + 0.5 * (1.0 - fill)).clamp(0.7, 1.5)
+}
+
 const CHECK_PHRASES: [&str; 4] = [
     "Does that make sense so far?",
     "Make sense?",
@@ -253,12 +271,42 @@ pub async fn run(
     let producer = produce(&session, &tail, splitter, item_tx, shared.clone(), progress.clone(), out.clone(), &cfg);
 
     let explain = session.explain;
+    // Tell the engine how fast this user needs output, every couple of seconds while this run lasts.
+    let target_writer = cfg.engine_target_file.clone().map(|path| {
+        let (shared, cfg2) = (shared.clone(), cfg.clone());
+        tokio::spawn(async move {
+            loop {
+                let t = engine_target(cfg2.target_tps, shared.buffered.load(Ordering::Relaxed), shared.gen_cps(), &cfg2);
+                let _ = std::fs::write(&path, format!("{t:.2}\n"));
+                tokio::time::sleep(Duration::from_secs(2)).await;
+            }
+        })
+    });
     let presenter = async {
         let (mut sent, mut in_replace) = (0usize, false);
         // Step mode: something new has been shown since the last "does that make sense?".
         let (mut since_check, mut n_checks) = (false, 0usize);
         let mut last_check = std::time::Instant::now();
-        while let Some((item, audio)) = item_rx.recv().await {
+        let (mut n_fillers, mut last_filler) = (0usize, std::time::Instant::now());
+        loop {
+            // Nothing new for a while but the model is still working: say a filler rather than go quiet.
+            let next = if cfg.filler_secs > 0.0 {
+                match tokio::time::timeout(Duration::from_secs_f64(cfg.filler_secs), item_rx.recv()).await {
+                    Ok(next) => next,
+                    Err(_) => {
+                        if !in_replace && last_filler.elapsed() >= Duration::from_secs(12) {
+                            let phrase = FILLERS[n_fillers % FILLERS.len()];
+                            n_fillers += 1;
+                            present_speech(SpeechKind::Ack, phrase, start_synthesis(&cfg, phrase), &out, &tts, &cfg).await;
+                            last_filler = std::time::Instant::now();
+                        }
+                        continue;
+                    }
+                }
+            } else {
+                item_rx.recv().await
+            };
+            let Some((item, audio)) = next else { break };
             // At the start of each new part (the next narrated block, or the next part being explained), step
             // mode asks whether the last one made sense and waits. Generation carries on meanwhile; a question or
             // change interrupts this run like any interjection.
@@ -345,6 +393,9 @@ pub async fn run(
     };
 
     let (result, ()) = tokio::join!(producer, presenter);
+    if let Some(w) = target_writer {
+        w.abort();
+    }
     if let Err(e) = result {
         let _ = out.send(Msg::Error { message: e.to_string() }).await;
     }
@@ -474,6 +525,17 @@ mod tests {
         assert_eq!(u.iter().map(|(s, _)| *s).collect::<Vec<_>>(), vec!["    ", "i", "f", " ", "x", ":", "\n"]);
         assert_eq!(u[0].1, 4);
         assert_eq!(u.last().unwrap().1, 10);
+    }
+
+    #[test]
+    fn engine_target_follows_the_buffer() {
+        let cfg = Config::from_env();
+        let want = (cfg.typing_cps * cfg.buffer_secs) as usize;
+        let low = engine_target(2.9, 0, 0.0, &cfg);
+        let ok = engine_target(2.9, want, 0.0, &cfg);
+        let full = engine_target(2.9, want * 4, 0.0, &cfg);
+        assert!(low > ok && ok > full);
+        assert!((ok - 2.9).abs() < 1e-9 && low <= 2.9 * 1.5 && full >= 2.9 * 0.7);
     }
 
     #[test]

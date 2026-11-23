@@ -30,6 +30,12 @@ pub struct Config {
     pub pause_after_ms: u64,
     /// Step mode: the least time between two "does that make sense?" check-ins (0: at every new part).
     pub checkin_gap_secs: u64,
+    /// Speak a short filler when nothing new has arrived for this long while the model is still working (0: off).
+    pub filler_secs: f64,
+    /// The pace the user follows, in tokens/s; the engine is asked for about this (DUCKY_TARGET_TPS).
+    pub target_tps: f64,
+    /// Where the engine reads its live target speed (LLAMA_TARGET_TPS_FILE on the engine's side), if anywhere.
+    pub engine_target_file: Option<String>,
 }
 
 fn env_or<T: std::str::FromStr>(key: &str, default: T) -> T {
@@ -71,6 +77,9 @@ impl Config {
             pause_before_ms: env_or("PAUSE_BEFORE_MS", 250),
             pause_after_ms: env_or("PAUSE_AFTER_MS", 400),
             checkin_gap_secs: env_or("DUCKY_CHECKIN_SECS", 45),
+            filler_secs: env_or("DUCKY_FILLER_SECS", 3.0),
+            target_tps: env_or("DUCKY_TARGET_TPS", 2.9),
+            engine_target_file: std::env::var("DUCKY_ENGINE_TARGET_FILE").ok().filter(|f| !f.is_empty()),
             max_tokens: env_or("MAX_TOKENS", 1024),
         }
     }
