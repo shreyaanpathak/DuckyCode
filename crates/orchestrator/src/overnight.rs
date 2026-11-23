@@ -312,7 +312,10 @@ pub fn load_replay(dir: &Path) -> Result<Session> {
     let state: State = serde_json::from_str(&std::fs::read_to_string(dir.join("state.json"))?)?;
     let raw = std::fs::read_to_string(dir.join("raw.txt"))?;
     let mut s = repo_session(&state.task, Path::new(&state.repo))?;
-    s.replay = Some(raw);
+    // the run starts every presentation with the plan marker itself
+    let c = comment(s.language.as_deref());
+    let body = raw.strip_prefix(&format!("{c} plan:")).unwrap_or(&raw).to_string();
+    s.replay = Some(body);
     Ok(s)
 }
 

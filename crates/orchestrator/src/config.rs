@@ -36,6 +36,10 @@ pub struct Config {
     pub target_tps: f64,
     /// Where the engine reads its live target speed (LLAMA_TARGET_TPS_FILE on the engine's side), if anywhere.
     pub engine_target_file: Option<String>,
+    /// Big/small split: a small model's server (DUCKY_SMALL_URL). The big model writes the plan, narration and edit
+    /// operations; whenever it starts a line of code, the small model writes the code until the next spoken line
+    /// or operation, and the big model takes over again.
+    pub small_url: Option<String>,
 }
 
 fn env_or<T: std::str::FromStr>(key: &str, default: T) -> T {
@@ -80,6 +84,7 @@ impl Config {
             filler_secs: env_or("DUCKY_FILLER_SECS", 3.0),
             target_tps: env_or("DUCKY_TARGET_TPS", 2.9),
             engine_target_file: std::env::var("DUCKY_ENGINE_TARGET_FILE").ok().filter(|f| !f.is_empty()),
+            small_url: std::env::var("DUCKY_SMALL_URL").ok().filter(|u| !u.is_empty()),
             max_tokens: env_or("MAX_TOKENS", 1024),
         }
     }

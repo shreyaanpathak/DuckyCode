@@ -191,7 +191,44 @@ pub struct Splitter {
     held_blanks: Vec<usize>,
 }
 
+/// What the line being received is, as soon as that can be told (used to hand over between two models).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Partial {
+    Code,
+    Speech,
+    Op,
+}
+
 impl Splitter {
+    /// The kind of the line received so far, once it can be told; None for an empty or still ambiguous line.
+    pub fn partial(&self) -> Option<Partial> {
+        if self.line.trim().is_empty() {
+            return None;
+        }
+        match self.class {
+            Some(Class::Code) => Some(Partial::Code),
+            Some(Class::Speech(_)) => Some(Partial::Speech),
+            Some(Class::Op) | Some(Class::EndMarker) => Some(Partial::Op),
+            None => None,
+        }
+    }
+
+    /// Inside a multi-line construct (a replace block or a diagram), where a handover would split it.
+    pub fn in_block(&self) -> bool {
+        self.mode != Mode::Normal
+    }
+
+    /// Forget the line received so far (it was not typed: only speech or operation lines may be dropped).
+    /// Returns its length in bytes, so the caller can remove it from the raw stream too.
+    pub fn discard_partial(&mut self) -> usize {
+        debug_assert!(self.class != Some(Class::Code));
+        let n = self.line.len();
+        self.line.clear();
+        self.class = None;
+        self.raw_len -= n;
+        n
+    }
+
     /// `raw_offset`: length of the raw stream that precedes what will be pushed.
     pub fn new(raw_offset: usize) -> Self {
         Splitter {
@@ -429,6 +466,25 @@ mod tests {
             }
         }
         merged
+    }
+
+    #[test]
+    fn handover_points_are_visible_mid_line() {
+        let mut s = Splitter::new(0);
+        s.push("# narrate: Now the cache.\n    def ge");
+        assert_eq!(s.partial(), Some(Partial::Code));
+        let mut s = Splitter::new(0);
+        s.push("x = 1\n# narr");
+        assert_eq!(s.partial(), None);             // could still be a comment or speech
+        s.push("ate: Next");
+        assert_eq!(s.partial(), Some(Partial::Speech));
+        assert_eq!(s.discard_partial(), "# narrate: Next".len());
+        let mut s = Splitter::new(0);
+        s.push("@@ insert e");
+        assert_eq!(s.partial(), Some(Partial::Op));
+        let mut s = Splitter::new(0);
+        s.push("@@ replace\n<<<<<<< SEARCH\n");
+        assert!(s.in_block());
     }
 
     #[test]

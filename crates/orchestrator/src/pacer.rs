@@ -12,7 +12,7 @@
 use crate::{
     config::Config,
     inference::{comment, messages, stream_chat, Session},
-    narrator::{Item, Speech, Splitter},
+    narrator::{Item, Partial, Speech, Splitter},
     speech::speakable,
     tts::Tts,
 };
@@ -437,6 +437,77 @@ async fn produce(
             tokio::task::yield_now().await;
         }
         emit(splitter.finish(), &mut code_chars);
+        return Ok(());
+    }
+    // Big/small split: the two models take turns on one stream (see Config::small_url).
+    if let (Some(small), false) = (cfg.small_url.as_deref(), session.explain) {
+        let mut tail = tail.to_string();
+        let (mut by_big, mut by_small, mut handovers, mut idle_rounds) = (0usize, 0usize, 0usize, 0usize);
+        let mut small_turn = false;
+        for _round in 0..400 {
+            let url = if small_turn { small } else { cfg.server_url.as_str() };
+            let (tok_tx, mut tok_rx) = mpsc::unbounded_channel::<String>();
+            let stream = stream_chat(&client, url, messages(session, &tail), cfg.max_tokens, tok_tx, out.clone());
+            let (mut text, mut n, mut handover) = (String::new(), 0usize, false);
+            let consume = async {
+                while let Some(tok) = tok_rx.recv().await {
+                    let t0 = *first.get_or_insert_with(Instant::now);
+                    n += 1;
+                    n_tokens += 1;
+                    text.push_str(&tok);
+                    progress.raw.lock().unwrap().push_str(&tok);
+                    emit(splitter.push(&tok), &mut code_chars);
+                    let secs = t0.elapsed().as_secs_f64();
+                    if secs > 1.0 {
+                        shared.gen_cps.store((code_chars as f64 / secs).to_bits(), Ordering::Relaxed);
+                    }
+                    if splitter.in_block() {
+                        continue;   // never split a replace block or a diagram between the models
+                    }
+                    match (small_turn, splitter.partial()) {
+                        (false, Some(Partial::Code)) => { handover = true; break; }   // the big model starts code
+                        (true, Some(Partial::Speech)) | (true, Some(Partial::Op)) => {
+                            // the small model wants to talk or restructure: that is the big model's part
+                            let dropped = splitter.discard_partial();
+                            let mut raw = progress.raw.lock().unwrap();
+                            let keep = raw.len() - dropped;
+                            raw.truncate(keep);
+                            let keep = text.len() - dropped;
+                            text.truncate(keep);
+                            handover = true;
+                            break;
+                        }
+                        _ => {}
+                    }
+                }
+                drop(tok_rx);   // stops the stream: the server notices the closed connection
+            };
+            let (res, ()) = tokio::join!(stream, consume);
+            if let Err(e) = res {
+                if !handover {
+                    return Err(e);
+                }
+            }
+            if small_turn { by_small += n } else { by_big += n }
+            tail.push_str(&text);
+            idle_rounds = if n == 0 { idle_rounds + 1 } else { 0 };
+            if handover {
+                handovers += 1;
+                small_turn = !small_turn;
+            } else if small_turn {
+                small_turn = false;   // the small model ended (closed the code): the big model decides what is next
+            } else {
+                break;                // the big model ended: done
+            }
+            if idle_rounds >= 2 {
+                break;
+            }
+        }
+        emit(splitter.finish(), &mut code_chars);
+        if let Some(t0) = first {
+            info!("split: {n_tokens} tokens in {:.1} s ({by_big} by the big model, {by_small} by the small one, {handovers} handovers)",
+                t0.elapsed().as_secs_f64());
+        }
         return Ok(());
     }
     // Usually one round. In a repository, the model sometimes closes the code block after finishing one file even
