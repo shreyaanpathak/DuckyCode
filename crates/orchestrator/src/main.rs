@@ -1,6 +1,7 @@
 mod config;
 mod inference;
 mod narrator;
+mod overnight;
 mod pacer;
 mod server;
 mod speech;
@@ -24,6 +25,12 @@ async fn main() -> Result<()> {
         .with_env_filter(std::env::var("RUST_LOG").unwrap_or_else(|_| "duckycode=info,orchestrator=info".into()))
         .with_writer(std::io::stderr)
         .init();
+
+    // `duckycode overnight ...`: a time-budgeted unattended run (see overnight.rs); otherwise the editor protocol
+    let args: Vec<String> = std::env::args().collect();
+    if args.get(1).map(String::as_str) == Some("overnight") {
+        return overnight::main(&args[2..]).await;
+    }
 
     let cfg = config::Config::from_env();
     info!("llama-server: {}", cfg.server_url);
@@ -121,6 +128,15 @@ async fn main() -> Result<()> {
             }));
         };
         match msg {
+            ExtensionMessage::Replay { dir } => match overnight::load_replay(std::path::Path::new(&dir)) {
+                Ok(s) => {
+                    session = Some(s.clone());
+                    progress = Some(start(&mut gen, async { None }, s, None, &ctx));
+                }
+                Err(e) => {
+                    let _ = out_tx.send(Msg::Error { message: format!("cannot load the overnight run in {dir}: {e:#}") }).await;
+                }
+            },
             ExtensionMessage::Ping => {
                 let _ = out_tx.send(Msg::Pong).await;
             }
@@ -184,7 +200,7 @@ async fn main() -> Result<()> {
             ExtensionMessage::Request { text, context, language, cursor, mode, manual, path, files } => {
                 ctx.manual.store(manual, Ordering::Relaxed);
                 let explain = mode == RequestMode::Explain;
-                let s = Session { request: text, context, language, cursor, kept: String::new(), explain, path, files };
+                let s = Session { request: text, context, language, cursor, kept: String::new(), explain, path, files, replay: None };
                 session = Some(s.clone());
                 // Wait for any pre-baking in flight, then use its opening if this is the same request.
                 let p = priming.take();

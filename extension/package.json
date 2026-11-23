@@ -2,43 +2,125 @@
   "name": "duckycode",
   "displayName": "DuckyCode",
   "description": "This code ducks! A calm AI pair programmer that types at human speed and explains every line out loud.",
-  "version": "0.7.9",
+  "version": "0.8.0",
   "icon": "media/icon.png",
   "publisher": "duckycode",
-  "engines": { "vscode": "^1.85.0" },
-  "categories": ["Other", "Machine Learning"],
-  "extensionKind": ["workspace"],
-  "activationEvents": ["onStartupFinished"],
+  "engines": {
+    "vscode": "^1.85.0"
+  },
+  "categories": [
+    "Other",
+    "Machine Learning"
+  ],
+  "extensionKind": [
+    "workspace"
+  ],
+  "activationEvents": [
+    "onStartupFinished"
+  ],
   "main": "./out/extension.js",
   "contributes": {
     "commands": [
-      { "command": "duckyCode.openPanel", "title": "DuckyCode: Open Pair Programming Panel" },
-      { "command": "duckyCode.startDemo", "title": "DuckyCode: Start Pair Programming (demo request)" },
-      { "command": "duckyCode.writeCode", "title": "DuckyCode: Write Code Here" },
-      { "command": "duckyCode.interject", "title": "DuckyCode: Hands-free Listening On/Off" },
-      { "command": "duckyCode.pushToTalk", "title": "DuckyCode: Push to Talk" },
-      { "command": "duckyCode.interrupt", "title": "DuckyCode: Interrupt and Type a Change" },
-      { "command": "duckyCode.stop", "title": "DuckyCode: Stop" },
-      { "command": "duckyCode.togglePlay", "title": "DuckyCode: Start / Stop" },
-      { "command": "duckyCode.reset", "title": "DuckyCode: Undo Its Changes" },
-      { "command": "duckyCode.explain", "title": "DuckyCode: Explain This Code" },
-      { "command": "duckyCode.clear", "title": "DuckyCode: Clear the Conversation" },
-      { "command": "duckyCode.acceptEdits", "title": "DuckyCode: Keep Its Changes" },
-      { "command": "duckyCode.undoEdits", "title": "DuckyCode: Undo Its Changes" },
-      { "command": "duckyCode.toggleMode", "title": "DuckyCode: Switch Auto / Step Mode" },
-      { "command": "duckyCode.continue", "title": "DuckyCode: Continue (after a check-in)" },
-      { "command": "duckyCode.stopServer", "title": "DuckyCode: Stop Orchestrator" }
+      {
+        "command": "duckyCode.openPanel",
+        "title": "DuckyCode: Open Pair Programming Panel"
+      },
+      {
+        "command": "duckyCode.startDemo",
+        "title": "DuckyCode: Start Pair Programming (demo request)"
+      },
+      {
+        "command": "duckyCode.writeCode",
+        "title": "DuckyCode: Write Code Here"
+      },
+      {
+        "command": "duckyCode.interject",
+        "title": "DuckyCode: Hands-free Listening On/Off"
+      },
+      {
+        "command": "duckyCode.pushToTalk",
+        "title": "DuckyCode: Push to Talk"
+      },
+      {
+        "command": "duckyCode.interrupt",
+        "title": "DuckyCode: Interrupt and Type a Change"
+      },
+      {
+        "command": "duckyCode.stop",
+        "title": "DuckyCode: Stop"
+      },
+      {
+        "command": "duckyCode.togglePlay",
+        "title": "DuckyCode: Start / Stop"
+      },
+      {
+        "command": "duckyCode.reset",
+        "title": "DuckyCode: Undo Its Changes"
+      },
+      {
+        "command": "duckyCode.explain",
+        "title": "DuckyCode: Explain This Code"
+      },
+      {
+        "command": "duckyCode.clear",
+        "title": "DuckyCode: Clear the Conversation"
+      },
+      {
+        "command": "duckyCode.acceptEdits",
+        "title": "DuckyCode: Keep Its Changes"
+      },
+      {
+        "command": "duckyCode.undoEdits",
+        "title": "DuckyCode: Undo Its Changes"
+      },
+      {
+        "command": "duckyCode.toggleMode",
+        "title": "DuckyCode: Switch Auto / Step Mode"
+      },
+      {
+        "command": "duckyCode.continue",
+        "title": "DuckyCode: Continue (after a check-in)"
+      },
+      {
+        "command": "duckyCode.stopServer",
+        "title": "DuckyCode: Stop Orchestrator"
+      },
+      {
+        "command": "duckyCode.reviewOvernight",
+        "title": "DuckyCode: Review Overnight Work"
+      }
     ],
     "menus": {
       "editor/context": [
-        { "command": "duckyCode.explain", "group": "navigation@90" }
+        {
+          "command": "duckyCode.explain",
+          "group": "navigation@90"
+        }
       ]
     },
     "keybindings": [
-      { "command": "duckyCode.writeCode", "key": "ctrl+alt+l", "mac": "cmd+alt+l", "when": "editorTextFocus" },
-      { "command": "duckyCode.explain", "key": "ctrl+alt+e", "mac": "cmd+alt+e", "when": "editorTextFocus" },
-      { "command": "duckyCode.interject", "key": "ctrl+alt+m", "mac": "cmd+alt+m" },
-      { "command": "duckyCode.interrupt", "key": "escape", "when": "duckyCode.generating" }
+      {
+        "command": "duckyCode.writeCode",
+        "key": "ctrl+alt+l",
+        "mac": "cmd+alt+l",
+        "when": "editorTextFocus"
+      },
+      {
+        "command": "duckyCode.explain",
+        "key": "ctrl+alt+e",
+        "mac": "cmd+alt+e",
+        "when": "editorTextFocus"
+      },
+      {
+        "command": "duckyCode.interject",
+        "key": "ctrl+alt+m",
+        "mac": "cmd+alt+m"
+      },
+      {
+        "command": "duckyCode.interrupt",
+        "key": "escape",
+        "when": "duckyCode.generating"
+      }
     ],
     "configuration": {
       "title": "DuckyCode",
@@ -82,7 +164,14 @@
         },
         "duckyCode.tts": {
           "type": "string",
-          "enum": ["none", "auto", "piper", "say", "espeak", "powershell"],
+          "enum": [
+            "none",
+            "auto",
+            "piper",
+            "say",
+            "espeak",
+            "powershell"
+          ],
           "default": "none",
           "description": "Voice used by the orchestrator when the DuckyCode Audio extension is not installed."
         },
@@ -100,6 +189,11 @@
           "type": "number",
           "default": 300,
           "description": "Maximum file lines sent as context. Shorter files are sent whole; longer ones as a window around the cursor that moves in 100-line steps so it stays cached."
+        },
+        "duckyCode.overnightDir": {
+          "type": "string",
+          "default": "duckycode-overnight",
+          "description": "Default folder of an overnight run to review (on the machine running the DuckyCode orchestrator)."
         }
       }
     }

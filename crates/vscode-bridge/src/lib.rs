@@ -63,6 +63,8 @@ pub enum ExtensionMessage {
     /// The extension finished speaking narration `id`.
     Spoken { id: u64 },
     Ping,
+    /// Present an overnight run's saved output (in `dir` on the orchestrator's machine) at human pace.
+    Replay { dir: String },
 }
 
 #[derive(Debug, Clone, Copy, Default, Deserialize, PartialEq, Eq)]

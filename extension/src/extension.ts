@@ -145,6 +145,7 @@ export function activate(ctx: vscode.ExtensionContext) {
         vscode.commands.registerCommand('duckyCode.say', (text: string) => sayText(String(text ?? ''))),
         vscode.commands.registerCommand('duckyCode.reset', () => undoEdits()),
         vscode.commands.registerCommand('duckyCode.explain', explainCode),
+        vscode.commands.registerCommand('duckyCode.reviewOvernight', reviewOvernight),
         vscode.commands.registerCommand('duckyCode.clear', clearConversation),
         vscode.commands.registerCommand('duckyCode.acceptEdits', acceptEdits),
         vscode.commands.registerCommand('duckyCode.undoEdits', () => undoEdits()),
@@ -415,6 +416,23 @@ async function explainCode() {
     caption(tour ? 'Explain this codebase' : sel.isEmpty ? 'Explain this file' : `Explain lines ${sel.start.line + 1} to ${sel.end.line + 1}`, 'task');
     begin(editor, d.offsetAt(sel.active), { type: 'request', text: request, context: text, language: d.languageId, ...repo,
         cursor: cursorHint(d, sel.active, start) }, 'explain');
+}
+
+/** Present an overnight run's result as a paced, narrated walkthrough, like a live session. */
+async function reviewOvernight() {
+    const editor = codeEditor();
+    if (!editor) { vscode.window.showWarningMessage('DuckyCode: open a file of the repository first.'); return; }
+    if (!ensureOrchestrator()) { return; }
+    const dir = await vscode.window.showInputBox({
+        prompt: 'Folder of the overnight run (its --out folder, on the machine running DuckyCode)',
+        value: cfg().get<string>('overnightDir', 'duckycode-overnight'),
+    });
+    if (!dir) { return; }
+    if (generating) { await stopAll(); }
+    await useLf(editor);
+    snapshot(editor.document);
+    caption('Review the overnight work', 'task');
+    begin(editor, editor.document.getText().length, { type: 'replay', dir });
 }
 
 function setManual(on: boolean) {

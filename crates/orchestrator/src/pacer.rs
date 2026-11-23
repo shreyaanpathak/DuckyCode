@@ -427,6 +427,18 @@ async fn produce(
             let _ = item_tx.send(prepare(item, cfg));
         }
     };
+    // Replay of earlier output (overnight mode): the same parsing and presentation, without the model.
+    if let Some(text) = session.replay.as_deref() {
+        let chunks: Vec<char> = text.chars().collect();
+        for piece in chunks.chunks(16) {
+            let piece: String = piece.iter().collect();
+            progress.raw.lock().unwrap().push_str(&piece);
+            emit(splitter.push(&piece), &mut code_chars);
+            tokio::task::yield_now().await;
+        }
+        emit(splitter.finish(), &mut code_chars);
+        return Ok(());
+    }
     // Usually one round. In a repository, the model sometimes closes the code block after finishing one file even
     // though the request names another it has not touched yet: then it continues there (at most twice).
     let mut tail = tail.to_string();

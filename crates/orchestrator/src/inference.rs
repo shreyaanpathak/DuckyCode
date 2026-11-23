@@ -76,6 +76,8 @@ pub struct Session {
     pub path: Option<String>,
     /// The repository's other files.
     pub files: Vec<vscode_bridge::RepoFile>,
+    /// Replay: output generated earlier (e.g. overnight), presented at human pace instead of asking the model.
+    pub replay: Option<String>,
 }
 
 fn fence_lang(id: Option<&str>) -> &str {
