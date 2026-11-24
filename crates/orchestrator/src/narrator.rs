@@ -178,6 +178,7 @@ fn parse_op(line: &str) -> Option<Op> {
     }
 }
 
+#[derive(Clone)]
 pub struct Splitter {
     line: String,
     line_start: usize,
@@ -216,6 +217,11 @@ impl Splitter {
     /// Inside a multi-line construct (a replace block or a diagram), where a handover would split it.
     pub fn in_block(&self) -> bool {
         self.mode != Mode::Normal
+    }
+
+    /// In the new lines of a replace block (after the separator), where the small model may write the code.
+    pub fn in_replace(&self) -> bool {
+        self.mode == Mode::Replace
     }
 
     /// Forget the line received so far (it was not typed: only speech or operation lines may be dropped).

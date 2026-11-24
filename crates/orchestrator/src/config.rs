@@ -40,6 +40,13 @@ pub struct Config {
     /// operations; whenever it starts a line of code, the small model writes the code until the next spoken line
     /// or operation, and the big model takes over again.
     pub small_url: Option<String>,
+    /// With the split: the big model checks the small model's held code and accepts it when P(yes) reaches this
+    /// threshold, otherwise it writes line-addressed fixes. None (DUCKY_VERIFY unset or 0) types the code unchecked.
+    pub verify_threshold: Option<f64>,
+    /// Check the small model's code at least every this many lines (so typing does not wait for a whole file).
+    pub verify_lines: usize,
+    /// Most tokens the big model may spend on fixes for one checked segment.
+    pub verify_fix_tokens: u32,
 }
 
 fn env_or<T: std::str::FromStr>(key: &str, default: T) -> T {
@@ -85,6 +92,9 @@ impl Config {
             target_tps: env_or("DUCKY_TARGET_TPS", 2.9),
             engine_target_file: std::env::var("DUCKY_ENGINE_TARGET_FILE").ok().filter(|f| !f.is_empty()),
             small_url: std::env::var("DUCKY_SMALL_URL").ok().filter(|u| !u.is_empty()),
+            verify_threshold: Some(env_or("DUCKY_VERIFY", 0.0)).filter(|t| *t > 0.0),
+            verify_lines: env_or("DUCKY_VERIFY_LINES", 20),
+            verify_fix_tokens: env_or("DUCKY_VERIFY_FIX_TOKENS", 300),
             max_tokens: env_or("MAX_TOKENS", 1024),
         }
     }

@@ -459,35 +459,57 @@ async fn produce(
     if let (Some(small), false) = (cfg.small_url.as_deref(), session.explain) {
         let mut tail = tail.to_string();
         let (mut by_big, mut by_small, mut handovers, mut idle_rounds) = (0usize, 0usize, 0usize, 0usize);
+        let mut stats = VerifyStats::default();
         let mut small_turn = false;
         for _round in 0..400 {
             let url = if small_turn { small } else { cfg.server_url.as_str() };
+            // With verification, the small model's code is held (parsed by a copy of the splitter) until checked.
+            let hold = small_turn && cfg.verify_threshold.is_some();
+            let mut probe = hold.then(|| splitter.clone());
+            let started_in_replace = splitter.in_replace();
             let (tok_tx, mut tok_rx) = mpsc::unbounded_channel::<String>();
             let stream = stream_chat(&client, url, messages(session, &tail), cfg.max_tokens, tok_tx, out.clone());
-            let (mut text, mut n, mut handover) = (String::new(), 0usize, false);
+            let (mut text, mut n, mut handover, mut chunked) = (String::new(), 0usize, false, false);
             let consume = async {
                 while let Some(tok) = tok_rx.recv().await {
                     let t0 = *first.get_or_insert_with(Instant::now);
                     n += 1;
                     n_tokens += 1;
                     text.push_str(&tok);
-                    progress.raw.lock().unwrap().push_str(&tok);
-                    emit(splitter.push(&tok), &mut code_chars);
+                    let sp = match probe.as_mut() {
+                        Some(p) => {
+                            p.push(&tok);
+                            p
+                        }
+                        None => {
+                            progress.raw.lock().unwrap().push_str(&tok);
+                            emit(splitter.push(&tok), &mut code_chars);
+                            &mut splitter
+                        }
+                    };
                     let secs = t0.elapsed().as_secs_f64();
                     if secs > 1.0 {
                         shared.gen_cps.store((code_chars as f64 / secs).to_bits(), Ordering::Relaxed);
                     }
-                    if splitter.in_block() {
-                        continue;   // never split a replace block or a diagram between the models
+                    // The new lines of a replace block are code, so the small model writes them too; other blocks
+                    // (the search part, diagrams) are never split between the models.
+                    if !small_turn && sp.in_replace() && sp.partial() == Some(Partial::Code) {
+                        handover = true;
+                        break;
                     }
-                    match (small_turn, splitter.partial()) {
+                    if sp.in_block() {
+                        continue;
+                    }
+                    match (small_turn, sp.partial()) {
                         (false, Some(Partial::Code)) => { handover = true; break; }   // the big model starts code
                         (true, Some(Partial::Speech)) | (true, Some(Partial::Op)) => {
                             // the small model wants to talk or restructure: that is the big model's part
-                            let dropped = splitter.discard_partial();
-                            let mut raw = progress.raw.lock().unwrap();
-                            let keep = raw.len() - dropped;
-                            raw.truncate(keep);
+                            let dropped = sp.discard_partial();
+                            if !hold {
+                                let mut raw = progress.raw.lock().unwrap();
+                                let keep = raw.len() - dropped;
+                                raw.truncate(keep);
+                            }
                             let keep = text.len() - dropped;
                             text.truncate(keep);
                             handover = true;
@@ -495,14 +517,23 @@ async fn produce(
                         }
                         _ => {}
                     }
+                    if hold && text.ends_with('\n') && text.lines().count() >= cfg.verify_lines {
+                        chunked = true;   // check what is there now, then let the small model go on
+                        break;
+                    }
                 }
                 drop(tok_rx);   // stops the stream: the server notices the closed connection
             };
             let (res, ()) = tokio::join!(stream, consume);
             if let Err(e) = res {
-                if !handover {
+                if !handover && !chunked {
                     return Err(e);
                 }
+            }
+            if hold && !text.trim().is_empty() {
+                text = verify_segment(&client, cfg, session, &tail, &text, started_in_replace, &mut stats).await;
+                progress.raw.lock().unwrap().push_str(&text);
+                emit(splitter.push(&text), &mut code_chars);
             }
             if small_turn { by_small += n } else { by_big += n }
             tail.push_str(&text);
@@ -510,6 +541,8 @@ async fn produce(
             if handover {
                 handovers += 1;
                 small_turn = !small_turn;
+            } else if chunked {
+                // the small model goes on after its checked lines
             } else if small_turn {
                 small_turn = false;   // the small model ended (closed the code): the big model decides what is next
             } else {
@@ -523,6 +556,10 @@ async fn produce(
         if let Some(t0) = first {
             info!("split: {n_tokens} tokens in {:.1} s ({by_big} by the big model, {by_small} by the small one, {handovers} handovers)",
                 t0.elapsed().as_secs_f64());
+        }
+        if stats.checked > 0 {
+            info!("verify: {} segments checked in {:.1} s, {} accepted, {} fixed ({} fixes), {} unchanged after a no",
+                stats.checked, stats.secs, stats.accepted, stats.fixed, stats.fixes, stats.rejected_unfixed);
         }
         return Ok(());
     }
@@ -675,4 +712,86 @@ mod tests {
         assert_eq!(p.cut(3), "# plan: x\nab\n");
         assert_eq!(p.cut(4), "# plan: x\nab\n");
     }
+}
+
+#[derive(Default)]
+struct VerifyStats {
+    checked: usize,
+    accepted: usize,
+    fixed: usize,
+    fixes: usize,
+    rejected_unfixed: usize,
+    secs: f64,
+}
+
+/// The big model's check of one held segment of the small model's code: accepted as is, or with its fixes applied.
+/// Any failure of the check itself lets the code through unchanged (and says so in the log).
+async fn verify_segment(
+    client: &reqwest::Client,
+    cfg: &Config,
+    session: &Session,
+    tail: &str,
+    held: &str,
+    in_replace: bool,
+    stats: &mut VerifyStats,
+) -> String {
+    let t = Instant::now();
+    let threshold = cfg.verify_threshold.unwrap_or(0.0);
+    let placement = if in_replace {
+        "as the new lines of the replace block".to_string()
+    } else {
+        match tail.lines().rev().find(|l| !l.trim().is_empty()) {
+            Some(l) if l.trim_start().starts_with("@@") => format!("right after `{}`", l.trim()),
+            Some(l) => format!("continuing after the line `{}`", l.trim()),
+            None => "at the start of the answer".to_string(),
+        }
+    };
+    let prompt = match crate::verify::render(client, &cfg.server_url, messages(session, &format!("{tail}{held}"))).await {
+        Ok(p) => p,
+        Err(e) => {
+            tracing::warn!("verify: could not build the prompt ({e}); typing unchecked");
+            return held.to_string();
+        }
+    };
+    let Some(ask) = crate::verify::ask(&prompt, &crate::verify::decide_question(held, &placement)) else {
+        tracing::warn!("verify: the chat template is not ChatML; typing unchecked");
+        return held.to_string();
+    };
+    let p = match crate::verify::decide(client, &cfg.server_url, &ask).await {
+        Ok(p) => p,
+        Err(e) => {
+            tracing::warn!("verify: the check failed ({e}); typing unchecked");
+            return held.to_string();
+        }
+    };
+    stats.checked += 1;
+    let lines = held.lines().count();
+    if p >= threshold {
+        stats.accepted += 1;
+        stats.secs += t.elapsed().as_secs_f64();
+        info!("verify: {lines} lines, p(yes) {p:.2}: accepted in {:.1} s", t.elapsed().as_secs_f64());
+        return held.to_string();
+    }
+    let fix_prompt = crate::verify::ask(&prompt, &crate::verify::fix_question(held)).unwrap_or_default();
+    let out = match crate::verify::fixes(client, &cfg.server_url, &fix_prompt, cfg.verify_fix_tokens).await {
+        Ok(reply) => {
+            let (text, applied) = crate::verify::apply_fixes(held, &crate::verify::parse_fixes(&reply));
+            tracing::debug!("verify: fix reply:\n{reply}");
+            if applied > 0 {
+                stats.fixed += 1;
+                stats.fixes += applied;
+            } else {
+                stats.rejected_unfixed += 1;
+            }
+            info!("verify: {lines} lines, p(yes) {p:.2}: {applied} fixes in {:.1} s", t.elapsed().as_secs_f64());
+            text
+        }
+        Err(e) => {
+            stats.rejected_unfixed += 1;
+            tracing::warn!("verify: p(yes) {p:.2} but the fix request failed ({e})");
+            held.to_string()
+        }
+    };
+    stats.secs += t.elapsed().as_secs_f64();
+    out
 }

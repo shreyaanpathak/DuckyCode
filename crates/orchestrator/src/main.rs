@@ -6,6 +6,7 @@ mod pacer;
 mod server;
 mod speech;
 mod tts;
+mod verify;
 
 use anyhow::{Context, Result};
 use base64::Engine;

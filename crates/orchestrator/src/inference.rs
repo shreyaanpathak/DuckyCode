@@ -216,7 +216,7 @@ pub async fn health(base_url: &str) -> Health {
 }
 
 /// Every request uses the same llama-server slot, because the prompt cache lives per slot.
-const SLOT: u32 = 0;
+pub(crate) const SLOT: u32 = 0;
 
 /// Prefill `messages` into the slot's cache, generating a single throwaway token. Used to keep the file
 /// cached, to pre-bake a known request, to pay the first-request cost at startup, and to prefill an
