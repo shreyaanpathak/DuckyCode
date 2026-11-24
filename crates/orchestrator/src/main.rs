@@ -32,6 +32,9 @@ async fn main() -> Result<()> {
     if args.get(1).map(String::as_str) == Some("overnight") {
         return overnight::main(&args[2..]).await;
     }
+    if args.get(1).map(String::as_str) == Some("pick") {
+        return overnight::pick_main(&args[2..]);
+    }
 
     let cfg = config::Config::from_env();
     info!("llama-server: {}", cfg.server_url);

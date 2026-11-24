@@ -69,6 +69,56 @@ pub fn choose(cands: &[Candidate], m: &Machine, budget: Duration, tokens: usize,
     (best, table)
 }
 
+/// Interactive mode: given the machine (its RAM above all), the largest model whose expected speed reaches the
+/// target rate (with a 10% margin). The RAM goes to the model; the engine's controller only keeps it on target at
+/// run time (giving memory back when other programs need it). Returns the choice and every estimate.
+pub fn choose_for_rate(cands: &[Candidate], m: &Machine, target_tps: f64, reserve_gib: f64)
+    -> (Option<Candidate>, Vec<(String, f64)>) {
+    let mut table = Vec::new();
+    let mut best: Option<Candidate> = None;
+    for c in cands {
+        let tps = estimate_tps(c, m, reserve_gib);
+        table.push((c.name.clone(), tps));
+        if tps * 0.9 >= target_tps && best.as_ref().map_or(true, |b| c.total_gib > b.total_gib) {
+            best = Some(c.clone());
+        }
+    }
+    (best, table)
+}
+
+/// `duckycode pick --target-tps T --catalog FILE [--ram-gib G] [--ssd-gibps S]`: prints the largest model for the
+/// target speed on this machine, then its path on the last line (for launch scripts).
+pub fn pick_main(argv: &[String]) -> Result<()> {
+    let (mut target, mut catalog, mut ram, mut ssd) = (1.0f64, None::<PathBuf>, None::<f64>, None::<f64>);
+    let mut it = argv.iter();
+    while let Some(k) = it.next() {
+        let mut v = || it.next().cloned().with_context(|| format!("{k} needs a value"));
+        match k.as_str() {
+            "--target-tps" => target = v()?.parse()?,
+            "--catalog" => catalog = Some(PathBuf::from(v()?)),
+            "--ram-gib" => ram = Some(v()?.parse()?),
+            "--ssd-gibps" => ssd = Some(v()?.parse()?),
+            other => bail!("unknown option {other}"),
+        }
+    }
+    let cands: Vec<Candidate> = serde_json::from_str(&std::fs::read_to_string(catalog.context("--catalog is required")?)?)?;
+    let largest = cands.iter().max_by(|x, y| x.total_gib.total_cmp(&y.total_gib));
+    let machine = Machine {
+        ram_gib: ram.unwrap_or_else(mem_total_gib),
+        ssd_gibps: ssd.or_else(|| largest.and_then(|c| measure_ssd(&c.path))).unwrap_or(3.0),
+        ram_gibps: 50.0,
+    };
+    let (best, table) = choose_for_rate(&cands, &machine, target, 6.0);
+    println!("machine: {:.0} GiB RAM, SSD {:.1} GiB/s; target {target:.2} tok/s", machine.ram_gib, machine.ssd_gibps);
+    for (name, tps) in &table {
+        println!("  {name:32} ~{tps:.2} tok/s{}", if best.as_ref().map(|b| &b.name) == Some(name) { "   <- chosen" } else { "" });
+    }
+    match best {
+        Some(b) => { println!("{}", b.path); Ok(()) }
+        None => bail!("no model in the catalog reaches {target} tok/s on this machine"),
+    }
+}
+
 fn mem_total_gib() -> f64 {
     std::fs::read_to_string("/proc/meminfo").ok()
         .and_then(|s| s.lines().find(|l| l.starts_with("MemTotal:")).map(str::to_string))
@@ -347,6 +397,21 @@ pub fn load_replay(dir: &Path) -> Result<Session> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rate_target_picks_the_largest_model_that_keeps_up() {
+        let c = |name: &str, total, dense, active| Candidate { name: name.into(), path: String::new(), total_gib: total,
+            dense_gib: dense, active_expert_gib: active };
+        let cands = [c("30B", 17.3, 1.3, 1.0), c("235B", 132.4, 4.5, 7.99), c("480B", 270.1, 6.8, 13.17)];
+        let laptop = Machine { ram_gib: 32.0, ssd_gibps: 6.0, ram_gibps: 50.0 };
+        let pick = |t| choose_for_rate(&cands, &laptop, t, 6.0).0.map(|b| b.name);
+        // the 235B estimate (~1.28 tok/s) matches the measured 1.24-1.27 on the laptop stand-in
+        let tps = estimate_tps(&cands[1], &laptop, 6.0);
+        assert!((1.15..1.4).contains(&tps), "{tps}");
+        assert_eq!(pick(2.9).as_deref(), Some("30B"));
+        assert_eq!(pick(1.0).as_deref(), Some("235B"));
+        assert_eq!(pick(0.5).as_deref(), Some("480B"));
+    }
 
     fn qwen(name: &str, total: f64, active: f64) -> Candidate {
         Candidate { name: name.into(), path: String::new(), total_gib: total, dense_gib: 4.5, active_expert_gib: active }
