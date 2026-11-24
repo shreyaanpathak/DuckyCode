@@ -134,8 +134,16 @@ fn repo_session(task: &str, repo: &Path) -> Result<Session> {
         }
     }
     files.sort_by(|a, b| a.path.cmp(&b.path));
-    let open = files.iter().position(|f| f.path.ends_with(".py") || f.path.ends_with(".rs") || f.path.ends_with(".ts")
-        || f.path.ends_with(".js") || f.path.ends_with(".go")).unwrap_or(0);
+    // the "open" file: a source file, preferably not a test
+    let is_source = |p: &str| [".py", ".rs", ".ts", ".js", ".go"].iter().any(|e| p.ends_with(e));
+    let is_test = |p: &str| {
+        let name = p.rsplit('/').next().unwrap_or(p);
+        p.starts_with("tests/") || p.starts_with("test/") || p.contains("/tests/") || name.starts_with("test_")
+            || name.ends_with("_test.py") || name.contains(".test.") || name.contains(".spec.")
+    };
+    let open = files.iter().position(|f| is_source(&f.path) && !is_test(&f.path))
+        .or_else(|| files.iter().position(|f| is_source(&f.path)))
+        .unwrap_or(0);
     let first = if files.is_empty() { None } else { Some(files.remove(open)) };
     let language = first.as_ref().and_then(|f| match f.path.rsplit('.').next()? {
         "py" => Some("python"), "rs" => Some("rust"), "ts" => Some("typescript"), "js" => Some("javascript"),
@@ -266,7 +274,7 @@ pub async fn main(argv: &[String]) -> Result<()> {
         let remaining = (state.target_tokens - state.tokens).max(1) as u32;
         let stream = inference::stream_chat(&client, &url, msgs, remaining.min(2048), tok_tx, st_tx);
         let collect = async {
-            let mut n = 0usize;
+            let (mut n, mut out_of_time) = (0usize, false);
             while let Some(tok) = tok_rx.recv().await {
                 raw.push_str(&tok);
                 n += 1;
@@ -280,17 +288,18 @@ pub async fn main(argv: &[String]) -> Result<()> {
                     println!("checkpoint: {} tokens, {:.2} tok/s", state.tokens, state.tokens as f64 / (base_elapsed + t0.elapsed().as_secs_f64()).max(1e-9));
                 }
                 if base_elapsed + t0.elapsed().as_secs_f64() > budget.as_secs_f64() {
+                    out_of_time = true;
                     break;
                 }
             }
-            n
+            (n, out_of_time)
         };
-        let (res, n) = tokio::join!(stream, collect);
+        let (res, (n, out_of_time)) = tokio::join!(stream, collect);
         res?;
         // the model saves its cached state too, so a resume does not recompute the prompt
         let _ = inference::slot_file(&url, "save", &slot_name).await;
         let _ = inference::slot_file(&url, "save", "overnight-latest.bin").await;
-        if n == 0 || (n as u32) < remaining.min(2048) {
+        if !out_of_time && (n == 0 || (n as u32) < remaining.min(2048)) {
             state.done = true;   // the model finished (closed its output) before the token limit
         }
         if base_elapsed + t0.elapsed().as_secs_f64() > budget.as_secs_f64() {
@@ -333,6 +342,18 @@ mod tests {
         let m = Machine { ram_gib: 32.0, ssd_gibps: 3.3, ram_gibps: 50.0 };
         let tps = estimate_tps(&qwen("235b", 132.4, 7.8), &m, 6.0);
         assert!(tps > 0.5 && tps < 1.0, "{tps}");
+    }
+
+    #[test]
+    fn opens_a_source_file_not_a_test() {
+        let dir = std::env::temp_dir().join(format!("ducky_on_{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("tests")).unwrap();
+        std::fs::create_dir_all(dir.join("weather")).unwrap();
+        std::fs::write(dir.join("tests/test_api.py"), "def test_x(): pass\n").unwrap();
+        std::fs::write(dir.join("weather/api.py"), "def get(): pass\n").unwrap();
+        let s = repo_session("task", &dir).unwrap();
+        assert_eq!(s.path.as_deref(), Some("weather/api.py"));
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]
