@@ -561,7 +561,7 @@ async fn produce(
 }
 
 /// A repository file the request names that the output has not worked in yet (so the work is not finished).
-fn unvisited_file(session: &Session, written: &str) -> Option<String> {
+pub(crate) fn unvisited_file(session: &Session, written: &str) -> Option<String> {
     let opened: Vec<&str> = written.lines().filter_map(|l| l.trim().strip_prefix("@@ open ")).map(str::trim).collect();
     if opened.is_empty() {
         return None; // never switched files: single-file work, done when the model says so

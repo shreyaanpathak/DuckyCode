@@ -141,7 +141,12 @@ fn repo_session(task: &str, repo: &Path) -> Result<Session> {
         p.starts_with("tests/") || p.starts_with("test/") || p.contains("/tests/") || name.starts_with("test_")
             || name.ends_with("_test.py") || name.contains(".test.") || name.contains(".spec.")
     };
-    let open = files.iter().position(|f| is_source(&f.path) && !is_test(&f.path))
+    // prefer a source file the task names, then the largest non-test source file
+    let named = files.iter().position(|f| is_source(&f.path) && task.contains(f.path.as_str()));
+    let largest = files.iter().enumerate()
+        .filter(|(_, f)| is_source(&f.path) && !is_test(&f.path))
+        .max_by_key(|(_, f)| f.text.len()).map(|(i, _)| i);
+    let open = named.or(largest)
         .or_else(|| files.iter().position(|f| is_source(&f.path)))
         .unwrap_or(0);
     let first = if files.is_empty() { None } else { Some(files.remove(open)) };
@@ -264,6 +269,7 @@ pub async fn main(argv: &[String]) -> Result<()> {
     let t0 = Instant::now();
     let base_elapsed = state.elapsed_secs;
     let mut last_ckpt = Instant::now();
+    let mut continued = 0;
     while !state.done && state.tokens < state.target_tokens {
         // the session's assistant prefill is everything produced so far
         session.kept = String::new();
@@ -301,6 +307,16 @@ pub async fn main(argv: &[String]) -> Result<()> {
         let _ = inference::slot_file(&url, "save", "overnight-latest.bin").await;
         if !out_of_time && (n == 0 || (n as u32) < remaining.min(2048)) {
             state.done = true;   // the model finished (closed its output) before the token limit
+            // ...but if the task names a file it never worked in, carry on there (as a live session does)
+            if continued < 2 {
+                if let Some(path) = crate::pacer::unvisited_file(&session, &raw) {
+                    let nl = if raw.ends_with('\n') { "" } else { "\n" };
+                    raw.push_str(&format!("{nl}{c} narrate: Now over to {path}.\n@@ open {path}\n"));
+                    println!("the task also names {path}: continuing there");
+                    continued += 1;
+                    state.done = false;
+                }
+            }
         }
         if base_elapsed + t0.elapsed().as_secs_f64() > budget.as_secs_f64() {
             println!("time budget used up");
@@ -342,6 +358,20 @@ mod tests {
         let m = Machine { ram_gib: 32.0, ssd_gibps: 3.3, ram_gibps: 50.0 };
         let tps = estimate_tps(&qwen("235b", 132.4, 7.8), &m, 6.0);
         assert!(tps > 0.5 && tps < 1.0, "{tps}");
+    }
+
+    #[test]
+    fn opens_the_file_the_task_names() {
+        let dir = std::env::temp_dir().join(format!("ducky_on2_{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("weather")).unwrap();
+        std::fs::write(dir.join("weather/__init__.py"), "x = 1\n").unwrap();
+        std::fs::write(dir.join("weather/client.py"), "def fetch():\n    return 1\n\n\n\n").unwrap();
+        std::fs::write(dir.join("weather/api.py"), "def get(): pass\n").unwrap();
+        let s = repo_session("use it in weather/api.py", &dir).unwrap();
+        assert_eq!(s.path.as_deref(), Some("weather/api.py"));
+        let s = repo_session("speed it up", &dir).unwrap();
+        assert_eq!(s.path.as_deref(), Some("weather/client.py"));   // the largest source file
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]
