@@ -288,12 +288,22 @@ pub async fn run(
         let (mut since_check, mut n_checks) = (false, 0usize);
         let mut last_check = std::time::Instant::now();
         let (mut n_fillers, mut last_filler) = (0usize, std::time::Instant::now());
+        // What the user sees: time spent with nothing ready to show (the model is behind), before and after the
+        // first output, over the whole presentation.
+        let (t_present, mut waiting, mut first_wait, mut got_first) = (Instant::now(), 0.0f64, 0.0f64, false);
         loop {
             // Nothing new for a while but the model is still working: say a filler rather than go quiet.
+            let w0 = Instant::now();
             let next = if cfg.filler_secs > 0.0 {
                 match tokio::time::timeout(Duration::from_secs_f64(cfg.filler_secs), item_rx.recv()).await {
-                    Ok(next) => next,
+                    Ok(next) => {
+                        let w = w0.elapsed().as_secs_f64();
+                        if got_first { waiting += w } else { first_wait += w }
+                        next
+                    }
                     Err(_) => {
+                        let w = w0.elapsed().as_secs_f64();
+                        if got_first { waiting += w } else { first_wait += w }
                         if !in_replace && last_filler.elapsed() >= Duration::from_secs(12) {
                             let phrase = FILLERS[n_fillers % FILLERS.len()];
                             n_fillers += 1;
@@ -304,9 +314,13 @@ pub async fn run(
                     }
                 }
             } else {
-                item_rx.recv().await
+                let next = item_rx.recv().await;
+                let w = w0.elapsed().as_secs_f64();
+                if got_first { waiting += w } else { first_wait += w }
+                next
             };
             let Some((item, audio)) = next else { break };
+            got_first = true;
             // At the start of each new part (the next narrated block, or the next part being explained), step
             // mode asks whether the last one made sense and waits. Generation carries on meanwhile; a question or
             // change interrupts this run like any interjection.
@@ -390,6 +404,8 @@ pub async fn run(
                 }
             }
         }
+        info!("presentation: {:.1} s; waiting for the model {:.1} s ({:.1} s before the first output, {:.1} s after)",
+            t_present.elapsed().as_secs_f64(), first_wait + waiting, first_wait, waiting);
     };
 
     let (result, ()) = tokio::join!(producer, presenter);
